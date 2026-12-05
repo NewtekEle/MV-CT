@@ -1,0 +1,325 @@
+--- a/mv_bom_build.server_script.py (4 Dec, c8360d5e)
++++ b/mv_bom_build.server_script.py (5 Dec, 52940b21 - as on newtektest 13:06)
+@@ -126,6 +126,17 @@
+ 	"term_special_models": {"NE11KVCTSS148H": 600.0}, "term_hc_from_a": 1000.0, "term_copper_above_kv": 11.0,
+ 	"sleeve_base": {"red": 0.25, "black": 0.25, "white": 0.25}, "sleeve_core_spacer_mm": 5.0,
+ 	"sleeve_route_leads": {"red": 1, "black": 2, "white": 1}, "sleeve_allowance_m": 0.0,
++	# MARKED-UP BOM OF FG07538 (user, 5 Dec 2026): the FG sleeves go on the COIL BOMs, not ASSY - the protection coil
++	# (the last) takes Red and White, the metering coil (coil 1) takes Black; a one-coil CT takes all three. Cello tape
++	# 24 mm goes on EVERY coil at the ASSY's own quantity and stays on ASSY too. The PRIMARY gets solder wire
++	# (0.020 kg). Per-model FG quantity fixes: NE22KVCTA195H washer M10 x 2 mm 6 -> 4.
++	# 2nd markup (user, 5 Dec 2026): Black stays on ASSY ("add in assembly"); Red + White on EVERY coil, each coil at the
++	# sleeve logic's own quantity ("as per logic already given"). Targets: "assy", "each", "first", "last".
++	"sleeve_on_coil": 1, "sleeve_coil": {"red": "each", "white": "each", "black": "assy"},
++	"cello_on_coils": 1, "primary_solder_kg": 0.02,
++	"fg_qty_set": {"NE22KVCTA195H": {"RMMB-090": 4}},
++	# an existing core's BOM gets the core cap (rectangular) + insulation by the LT rules (user, 5 Dec 2026)
++	"core_bom_cap_insulation": 1, "core_insulation_layers": 1,
+ 	"copper_density_kg_mm3": 0.00000889,
+ 	"coil_item_group": "SFG", "coil_hsn": "85043300", "sfg_tax": "Non-GST - NE",
+ 	# ONE COIL PER CORE (user, 2 Dec 2026): "as per the core, coil job card also two required, because the metering coil
+@@ -628,6 +639,8 @@
+ 	else:
+ 		NOTES.append("CHECK: no primary strip size on the design - copper strip, bolt and its cotton / polyester not booked")
+ 	add(primary, R["item_plate_primary"], flt(R["plate_primary_qty"]), "Nos", "MS plate 44x20x3, primary only (user, 30 Nov 2026)", "MS PLATE (44X20X3)")
++	if flt(R.get("primary_solder_kg")):
++		add(primary, R["item_solder"], flt(R["primary_solder_kg"]), "Kg", "solder wire on the primary, %s kg (user, 5 Dec 2026)" % (R["primary_solder_kg"],), "Solder Wire")
+ 
+ 	if flt(R["polyester_after_winding_layers"]):
+ 		surf = 0.0
+@@ -652,12 +665,25 @@
+ 				cnt = cnt + 1
+ 		if cnt and ref_s:
+ 			scale = min(max((tot / cnt) / ref_s, flt(R["cello_scale_min"])), flt(R["cello_scale_max"]))
+-	add(assy, R["item_cello_24"], round(scale / flt(per_roll), 4), "Nos", "1 / %s coils per roll x size %s" % (per_roll, round(scale, 3)))
++	cello_qty = round(scale / flt(per_roll), 4)
++	add(assy, R["item_cello_24"], cello_qty, "Nos", "1 / %s coils per roll x size %s" % (per_roll, round(scale, 3)))
++	coil_extra = []
++	if int(flt(R.get("cello_on_coils"))):
++		# user, 5 Dec 2026: "add cello tape 24, qty same as assy" on each coil
++		coil_extra.append({"coil": "each", "item": R["item_cello_24"], "qty": cello_qty, "uom": "Nos",
++						   "why": "cello tape 24 mm, same quantity as the ASSY (user, 5 Dec 2026)", "name": "Cello Tape 24mm"})
+ 
+ 	sl = sleeves(cores, ratios)
+ 	for col in ["red", "black", "white"]:
+ 		if col in sl:
+-			add(assy, R["item_sleeve_" + col], sl[col], "Meter", "%s sleeve, %s core(s), %s ratio(s)" % (col, n, ratios), "FG Sleeve 3mm (%s)" % (col.title(),))
++			why = "%s sleeve, %s core(s), %s ratio(s)" % (col, n, ratios)
++			target = (R.get("sleeve_coil") or {}).get(col) or "first"
++			if int(flt(R.get("sleeve_on_coil"))) and target != "assy":
++				# user, 5 Dec 2026: the sleeves are crossed off the ASSY - "add in coils"
++				coil_extra.append({"coil": target, "item": R["item_sleeve_" + col],
++								   "qty": sl[col], "uom": "Meter", "why": why, "name": "FG Sleeve 3mm (%s)" % (col.title(),)})
++			else:
++				add(assy, R["item_sleeve_" + col], sl[col], "Meter", why, "FG Sleeve 3mm (%s)" % (col.title(),))
+ 
+ 	foam = R["pu_foam_cts_upto_11"]
+ 	if kv > 11:
+@@ -700,7 +726,13 @@
+ 		add(fg, R["item_brass_washer"], screw["qty"] * flt(R["washer_per_screw"]), "Nos", "2 x %s brass screws" % (screw["qty"],))
+ 	else:
+ 		NOTES.append("CHECK: no Brass Screw M5x8 in the old BOM - washer not booked")
+-	return {"core": core_rows, "assy": assy, "primary": primary, "fg": fg, "facts": facts}
++	fix = (R.get("fg_qty_set") or {}).get(("%s" % (design["model"] or "",)).upper().strip()) or {}
++	for lst in [fg, assy]:
++		for r in lst:
++			if r["item"] in fix and flt(r["qty"]) != flt(fix[r["item"]]):
++				r["why"] = (r.get("why") or "") + "; qty %s -> %s for model %s (user, 5 Dec 2026)" % (r["qty"], fix[r["item"]], design["model"])
++				r["qty"] = flt(fix[r["item"]])
++	return {"core": core_rows, "assy": assy, "primary": primary, "fg": fg, "facts": facts, "coil_extra": coil_extra}
+ 
+ 
+ # ------------------------------------------------------------------ ERP side
+@@ -852,17 +884,30 @@
+ 	return None
+ 
+ 
+-def core_insulation(cid, cod, h, kind, ct_class, label):
+-	"""dn_build's insulation() for a ring core: [{item, qty, uom, why}]."""
++def ceil_up(x):
++	n = int(x)
++	if x > n:
++		return n + 1
++	return n
++
++
++def core_insulation(cid, cod, h, kind, ct_class, label, rect=None):
++	"""dn_build's insulation(): [{item, qty, uom, why}]. A ring core: cid / cod are the diameters. A rectangular
++	core (user, 5 Dec 2026 - "add insulation and core cap in core BOM as given logic"): rect = [A, B, C, D]."""
+ 	out = []
+ 	if not frappe.utils.cint(s_dn("core_insulation_on", 0)):
+ 		return out
+ 	tokens = [class_key(ct_class)]
+ 	k = ("%s" % (kind or "",)).upper()
+ 	tokens.append("PS" if k == "PS" else ("PROTECTION" if k.startswith("PROT") else "METERING"))
+-	area = 2 * PI / 4 * (cod * cod - cid * cid) + PI * (cod + cid) * h
++	shape = "Round"
++	if rect:
++		shape = "Rectangular"
++		area = 2 * (rect[2] * rect[3] - rect[0] * rect[1]) + 2 * (rect[0] + rect[1] + rect[2] + rect[3]) * h
++	else:
++		area = 2 * PI / 4 * (cod * cod - cid * cid) + PI * (cod + cid) * h
+ 	for r in S_DN.get("core_insulation_rows") or []:
+-		if r.get("shape") and r.get("shape") != "Round":
++		if r.get("shape") and r.get("shape") != shape:
+ 			continue
+ 		said = []
+ 		for t in ("%s" % (r.get("classes") or "",)).upper().split(","):
+@@ -876,10 +921,17 @@
+ 			continue
+ 		width = flt(r.get("width_mm"))
+ 		if ("%s" % (r.get("covers") or "",)).upper().startswith("CORNER"):
+-			per_layer = PI * (cid + cod)  # the pink tape: only the inner and outer curved edges
++			if rect:
++				# the pink tape on a rectangular core: the corners only (dn_build)
++				stack = (rect[2] - rect[0]) / 2.0
++				per_layer = (frappe.utils.cint(s_dn("rect_core_corners", 4)) or 4) * ceil_up(stack / width) * 2 * (stack + h)
++			else:
++				per_layer = PI * (cid + cod)  # the pink tape: only the inner and outer curved edges
+ 		else:
+ 			per_layer = area / width
+-		metres = per_layer / 1000 * (frappe.utils.cint(r.get("layers")) or 2)
++		# MV (user, 5 Dec 2026): "coil one layer and core one layer" - the MV core takes R core_insulation_layers
++		# (1), not the LT Settings' 2 layers; the coil keeps its own one-layer wrapping (core_wrap)
++		metres = per_layer / 1000 * (frappe.utils.cint(R.get("core_insulation_layers")) or frappe.utils.cint(r.get("layers")) or 2)
+ 		uom = r.get("bom_uom") or "Meter"
+ 		if uom == "Kg":
+ 			if not flt(r.get("kg_per_metre")):
+@@ -905,17 +957,93 @@
+ 	return out
+ 
+ 
++def core_cap_item(stack):
++	"""dn_build's core_cap(): the first Core Cap Chart size above the stack; the V-shape cap above the largest."""
++	best = None
++	v_shape = None
++	for r in S_DN.get("core_cap_chart") or []:
++		if not r.get("item"):
++			continue
++		if "V" in ("%s" % (r.get("cap_shape") or "",)).upper():
++			v_shape = v_shape or r.get("item")
++			continue
++		size = flt(r.get("cap_size_mm"))
++		if size > stack and (best is None or size < best[0]):
++			best = [size, r.get("item")]
++	if best:
++		return best[1]
++	return v_shape or "RMCC-084"
++
++
++# EXISTING CORE, ITS BOM (user, 5 Dec 2026): a core Item that already has a BOM keeps its laminations; the core cap
++# (rectangular core only) and the insulation are worked out as the LT build does. When no active BOM of the core
++# says exactly that, a new default core BOM is made (after the gate) and the coil row names it. A bought core (no
++# BOM - NANO) is left as it is. The core's old BOM stays active (older coil BOMs name it).
++CORE_BOMS = {}
++
++
++def core_bom_of(code, c):
++	if code in CORE_BOMS:
++		return CORE_BOMS[code]["bom"]
++	own = active_boms(code)
++	if not own:
++		CORE_BOMS[code] = {"bom": None, "lines": None}
++		return None
++	cur = frappe.db.get_value("Item", code, "default_bom")
++	if cur not in own:
++		cur = own[0]
++	if not int(flt(R.get("core_bom_cap_insulation"))):
++		CORE_BOMS[code] = {"bom": cur, "lines": None}
++		return cur
++	g = core_geometry(c)
++	label = "%s" % (c.get("core_no") or code,)
++	lams = []
++	for r in frappe.get_all("BOM Item", filters={"parent": cur, "parenttype": "BOM"}, fields=["item_code", "item_name", "qty", "uom"], order_by="idx"):
++		if ("%s" % (r.item_name or "",)).upper().startswith("CRGO LAMINATION"):
++			lams.append({"item": r.item_code, "qty": flt(r.qty), "uom": r.uom, "why": "lamination, as on %s" % (cur,), "bom_no": None})
++	if not g or not lams:
++		NOTES.append("CHECK: %s (%s) - %s; its BOM %s is used as it is" % (
++			label, code, "no ID / OD / HT on the design" if not g else "no CRGO lamination row on its BOM", cur))
++		CORE_BOMS[code] = {"bom": cur, "lines": None}
++		return cur
++	lines = list(lams)
++	h = round(g[5])
++	if g[0]:
++		lines = lines + core_insulation(round(g[1]), round(g[3]), h, c.get("kind"), c.get("ct_class"), label)
++	else:
++		rect = [g[1], g[2], g[3], g[4]]
++		stack = (g[3] - g[1]) / 2.0
++		cap = core_cap_item(stack)
++		lines.append({"item": cap, "qty": ceil_up((g[3] + g[4]) * 4 / 500.0), "uom": "Nos",
++					  "why": "core cap: stack %g mm, ((%g + %g) x 4) / 500 rounded up" % (stack, g[3], g[4]), "bom_no": None})
++		lines = lines + core_insulation(g[1], g[3], h, c.get("kind"), c.get("ct_class"), label, rect)
++	for b in own:
++		if says(b, lines):
++			CORE_BOMS[code] = {"bom": b, "lines": None}
++			return b
++	CORE_BOMS[code] = {"bom": "(new core BOM)", "lines": lines, "core_no": label}
++	NOTES.append("CORE BOM: %s gets a new BOM - laminations as on %s + %s" % (
++		code, cur, "; ".join(["%s %s %s" % (l["item"], l["qty"], l["uom"]) for l in lines[len(lams):]]) or "nothing"))
++	return "(new core BOM)"
++
++
+ def new_core(c):
+ 	"""The placeholder '(new) Core ...' for a core this build makes, or None (then it is listed as missing)."""
+ 	g = core_geometry(c)
+ 	label = "%s" % (c.get("core_no") or "core",)
+ 	grade = ("%s" % (c.get("core_material") or "",)).strip().upper()
+-	if not g or not g[0] or not grade:
++	if not g or not grade:
+ 		return None
+ 	cid = round(g[1])
+ 	cod = round(g[3])
+ 	h = round(g[5])
+ 	name = "Core %dx%dx%d (%s)" % (cid, cod, h, grade)
++	# A rectangular core too (user, 5 Dec 2026: DN-AGT-2026-00153 needed (80x85)x(124x129)x95 M4, which no
++	# Item had, and Create stayed hidden). Named as the LT build and the existing Items name it.
++	rect = None
++	if not g[0]:
++		rect = [round(g[1]), round(g[2]), round(g[3]), round(g[4])]
++		name = "Rect Core (%dx%d)x(%dx%d)x%d (%s)" % (rect[0], rect[1], rect[2], rect[3], h, grade)
+ 	if NEW_CORES.get(name):
+ 		return NEW_CORES[name]["code"]
+ 	weight = flt(c.get("core_weight_kg"))
+@@ -929,7 +1057,7 @@
+ 			MISSING.append("%s: no Item 'CRGO Lamination %g Mm - %s' for the new core %s" % (label, part, grade, name))
+ 			continue
+ 		lines.append({"item": lam, "qty": round(weight * part / h, 3), "uom": "Kg", "why": "CRGO lamination %g mm" % (part,), "bom_no": None})
+-	lines = lines + core_insulation(cid, cod, h, c.get("kind"), c.get("ct_class"), label)
++	lines = lines + core_insulation(cid, cod, h, c.get("kind"), c.get("ct_class"), label, rect)
+ 	code = "(new) " + name
+ 	NEW_CORES[name] = {"code": code, "name": name, "lines": lines, "core_no": label}
+ 	NOTES.append("NEW CORE: %s - no core Item of this size and grade, made as the LT build makes it: %s" % (
+@@ -1362,7 +1490,8 @@
+ if old_coil:
+ 	for r in old_coil:
+ 		# the MV wrapping is worked out again below, never carried (a re-run would add it twice)
+-		if r.item_code in [R["item_cotton"], R["item_polyester"], R["item_kraft"]]:
++		if r.item_code in [R["item_cotton"], R["item_polyester"], R["item_kraft"], R["item_cello_24"],
++						   R["item_sleeve_red"], R["item_sleeve_black"], R["item_sleeve_white"]]:
+ 			continue
+ 		coil_lines.append({"item": r.item_code, "qty": flt(r.qty), "uom": r.uom, "why": "kept from %s" % (r.parent,), "bom_no": None, "core": 0})
+ 	LOG.append("Coil rows from the Item's own coil BOM %s" % (old_coil[0].parent,))
+@@ -1450,10 +1579,15 @@
+ 		l["bom_no"] = "(new BOM)"
+ 		l["why"] = (l.get("why") or "") + " - new core, on its own new BOM"
+ 	elif CORE_ITEMS.get(l["item"]):
+-		own = active_boms(l["item"])
++		cb = None
++		k2 = 0
++		for cp in core_plan:
++			if cp["item"] == l["item"] and not cb:
++				cb = core_bom_of(l["item"], cores[k2])
++			k2 = k2 + 1
+ 		l["dne"] = 0
+-		l["bom_no"] = own[0] if own else None
+-		l["why"] = (l.get("why") or "") + (" - on its own BOM %s" % (own[0],) if own else " - bought (no BOM)")
++		l["bom_no"] = cb
++		l["why"] = (l.get("why") or "") + (" - on its own BOM %s" % (cb,) if cb else " - bought (no BOM)")
+ 
+ # ---- ONE COIL PER CORE (user, 2 Dec 2026). The coil lines worked out above are for the whole CT; with 2+ cores
+ # they are split: each coil takes its own core row (on the core's own BOM), its own secondary wire (from the design:
+@@ -1474,9 +1608,9 @@
+ 			lines.append({"item": cp["item"], "qty": 1, "uom": "Nos", "dne": 0, "bom_no": "(new BOM)", "core": 1,
+ 						  "why": "%s - new core, on its own new BOM" % (cp["no"],)})
+ 		elif cp["item"]:
+-			own = active_boms(cp["item"])
+-			lines.append({"item": cp["item"], "qty": 1, "uom": "Nos", "dne": 0, "bom_no": own[0] if own else None, "core": 1,
+-						  "why": "%s - %s" % (cp["no"], ("on its own BOM %s" % (own[0],)) if own else "bought (no BOM)")})
++			cb = core_bom_of(cp["item"], c)
++			lines.append({"item": cp["item"], "qty": 1, "uom": "Nos", "dne": 0, "bom_no": cb, "core": 1,
++						  "why": "%s - %s" % (cp["no"], ("on its own BOM %s" % (cb,)) if cb else "bought (no BOM)")})
+ 		for wr in wire_rows(c, cp["no"]):
+ 			lines.append(wr)
+ 		for w in cp["wrap"]:
+@@ -1491,6 +1625,19 @@
+ else:
+ 	COILS.append({"no": 0, "core_no": "", "kind": "", "lines": coil_lines})
+ 
++# cello tape + FG sleeves on the coils (user, 5 Dec 2026): "each" = every coil, "first" = coil 1, "last" = the last
++for ce in p.get("coil_extra") or []:
++	targets = COILS
++	if ce["coil"] == "first":
++		targets = COILS[:1]
++	elif ce["coil"] == "last":
++		targets = COILS[-1:]
++	for cl in targets:
++		add(cl["lines"], ce["item"], ce["qty"], ce["uom"], ce["why"], ce["name"])
++		for l in cl["lines"]:
++			if l["item"] == ce["item"]:
++				l.setdefault("core", 0)
++
+ # ---- EVERY row of every level is checked here, not inside add() (user review, 26 Nov 2026).
+ # coil_lines covers the core rows, the secondary wire and anything kept from the Item's own coil
+ # BOM; p["assy"] and p["fg"] cover the rule rows and whatever was kept from the old BOM.
+@@ -1498,6 +1645,9 @@
+ 	validate_rows("COIL" + ((" %s" % (cl["no"],)) if cl["no"] else ""), cl["lines"])
+ for nc in NEW_CORES:
+ 	validate_rows("CORE " + nc, NEW_CORES[nc]["lines"])
++for cbk in CORE_BOMS:
++	if CORE_BOMS[cbk]["lines"]:
++		validate_rows("CORE " + cbk, CORE_BOMS[cbk]["lines"])
+ validate_rows("ASSY", p["assy"])
+ validate_rows("PRIMARY", p["primary"])
+ validate_rows("FG", p["fg"])
+@@ -1558,6 +1708,21 @@
+ 		bom_for(ncd["code"], ncd["lines"], 1, "CORE")
+ 		LOG.append("Core %s will be created (%s) with its own BOM" % (ncd["name"], ncd["core_no"]))
+ 
++# ---- existing cores whose BOM lacks the core cap / insulation (user, 5 Dec 2026)
++for cbk in CORE_BOMS:
++	cbd = CORE_BOMS[cbk]
++	if not cbd["lines"]:
++		continue
++	nb = bom_for(cbk, cbd["lines"], 1, "CORE " + cbd["core_no"])
++	if action == "build":
++		for cl in COILS:
++			for l in cl["lines"]:
++				if l["item"] == cbk and l.get("bom_no") == "(new core BOM)":
++					l["bom_no"] = nb
++		for l in coil_lines:
++			if l["item"] == cbk and l.get("bom_no") == "(new core BOM)":
++				l["bom_no"] = nb
++
+ coil_item = None
+ assy_item = None
+ if a and not template:

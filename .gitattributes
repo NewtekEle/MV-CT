@@ -1,5 +1,4 @@
 *.pdf binary
-*.py text eol=lf
-*.js text eol=lf
+*.patch text eol=lf
 *.json text eol=lf
 *.md text eol=lf

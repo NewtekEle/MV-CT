@@ -3,4 +3,3 @@ __pycache__/
 *.xlsx
 *.log
 .env
-before*_*.py

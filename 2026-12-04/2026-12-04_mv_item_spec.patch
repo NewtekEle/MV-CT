@@ -1,0 +1,99 @@
+--- a/mv_item_spec.server_script.py (before 4 Dec)
++++ b/mv_item_spec.server_script.py (4 Dec)
+@@ -112,12 +112,95 @@
+ 	else:
+ 		frappe.msgprint("No Item of this model, ratio and class is in the customer's quotations - Finished Item left empty.", indicator="orange")
+ 
++# THE FINISHED ITEM MUST BE THE DESIGN (user, 4 Dec 2026, DN-AGT-2026-00141): the class 0.5 / 5P10 design was written to
++# F1CN148H-034, the CL1.0/5P10 Item. Before anything is written, the Item's name - model, ratio, burden, classes - must say
++# what the note's cores say. If it does not: the ONE existing Item that does is set on the note (and gets the design);
++# none, or more than one, and nothing is written - "Item Not Created / Not Found" (the finished Item is never created).
++# Rows this note had written to the wrong Item are taken off it.
++def class_key(value):
++	t = ("%s" % (value or "",)).upper().replace("CLASS", "").replace("CL", "")
++	t = "".join(t.split()).replace("-", "").replace(":", "").replace(".0S", "S")
++	body = t
++	tail = ""
++	if body.endswith("S") and body[:-1].replace(".", "", 1).isdigit():
++		body = body[:-1]
++		tail = "S"
++	if body and body.replace(".", "", 1).isdigit():
++		return ("%g" % (frappe.utils.flt(body),)) + tail
++	return t
++
++
++def item_fits(name, model, ratio, classes, burdens, tokens=tokens, class_key=class_key):
++	t = tokens(name)
++	if model and ("%s" % (t.get("model") or "",)).upper() != model.upper():
++		return False
++	if ratio and ("%s" % (t.get("ratio") or "",)).upper() != ratio.upper():
++		return False
++	if [class_key(x) for x in ("%s" % (t.get("class") or "",)).split("/") if x.strip()] != classes:
++		return False
++	ib = []
++	for x in ("%s" % (t.get("burden") or "",)).upper().replace("VA", "").split("-"):
++		if x.strip():
++			ib.append(frappe.utils.flt(x))
++	if burdens and ib:
++		if len(ib) == 1:
++			return not [b for b in burdens if b != ib[0]]
++		return ib == burdens
++	return True
++
++
++ITEM_OK = True
++if doc.get("is_mvct") and doc.finished_item and doc.get("cores") and doc.cores[0].core_id and doc.status not in ("Cancelled", "Failed"):
++	fit_classes = [class_key(c.ct_class) for c in doc.cores]
++	fit_burdens = [frappe.utils.flt(c.burden_va) for c in doc.cores if frappe.utils.flt(c.burden_va)]
++	if len(fit_burdens) != len(doc.cores):
++		fit_burdens = []
++	fit_model = (doc.model or "").strip()
++	cur_name = frappe.db.get_value("Item", doc.finished_item, "item_name") or ""
++	fit_ratio = tokens(cur_name).get("ratio") or ""
++	if [x for x in fit_classes if x] and not item_fits(cur_name, fit_model, fit_ratio, fit_classes, fit_burdens):
++		ITEM_OK = False
++		wrong = doc.finished_item
++		want = "%s %s %s CL%s" % (fit_model, fit_ratio, ("-".join(["%g" % (b,) for b in fit_burdens]) + "VA") if fit_burdens else "",
++								  "/".join([("%s" % (c.ct_class or "",)).upper() for c in doc.cores]))
++		right = []
++		for r in frappe.get_all("Item", filters={"item_name": ["like", "%s %s%%" % (fit_model, fit_ratio)], "disabled": 0},
++								fields=["name", "item_name", "item_group"], limit_page_length=500):
++			u = ("%s" % (r.name,)).upper()
++			if r.item_group in ("SFG", "Services") or u.startswith("AS-") or u.startswith("CO") or u.startswith("PR-") or u.startswith("SC-"):
++				continue
++			if item_fits(r.item_name, fit_model, fit_ratio, fit_classes, fit_burdens):
++				right.append(r.name)
++		# this note's own rows on the wrong Item come off it
++		if frappe.db.get_value("Item MVCT Detail", {"parent": wrong, "parenttype": "Item", "design_note": doc.name}, "name"):
++			wi = frappe.get_doc("Item", wrong)
++			wi.set("custom_mvct_details", [])
++			wi.set("custom_mvct_cores", [])
++			wi.flags.ignore_mandatory = True
++			wi.flags.ignore_validate = True
++			wi.save(ignore_permissions=True)
++			frappe.msgprint("The MV design of %s was taken off %s (%s) - it is not this design." % (doc.name, wrong, cur_name), indicator="orange")
++		if len(right) == 1:
++			rname = frappe.db.get_value("Item", right[0], "item_name") or right[0]
++			frappe.db.set_value("Design Note", doc.name, {"finished_item": right[0], "finished_item_status": "Exists",
++				"item_code": right[0], "item_name": rname[:140]})
++			doc.finished_item = right[0]
++			ITEM_OK = True
++			frappe.msgprint("Finished Item changed from %s (%s) to %s (%s) - the design is %s." % (wrong, cur_name, right[0], rname, want),
++							indicator="green", title="Finished Item corrected")
++		elif right:
++			frappe.msgprint("%s (%s) is not this design (%s). More than one Item fits: %s - set the right one as the Finished Item. Nothing was written to an Item." % (
++				wrong, cur_name, want, ", ".join(right[:6])), indicator="red", title="Finished Item does not fit the design")
++		else:
++			frappe.msgprint("%s (%s) is not this design (%s). Item Not Created / Not Found - create the Item %s, set it as the Finished Item and save again. Nothing was written to an Item." % (
++				wrong, cur_name, want, want), indicator="red", title="Item Not Created / Not Found")
++
+ # A cancelled or failed note never writes to the Item (20 Nov 2026: duplicates of a PO uploaded twice).
+ # Only where the Item's MVCT tables exist (22 Nov 2026 review): without them the count below and the
+ # Item write would fail every MVCT Design Note save.
+ item_meta = frappe.get_meta("Item")
+ mv_tables = item_meta.has_field("custom_mvct_details") and item_meta.has_field("custom_mvct_cores") and frappe.db.exists("DocType", "Item MVCT Core")
+-if mv_tables and doc.get("is_mvct") and doc.finished_item and doc.get("cores") and doc.cores[0].core_id and doc.status not in ("Cancelled", "Failed"):
++if mv_tables and ITEM_OK and doc.get("is_mvct") and doc.finished_item and doc.get("cores") and doc.cores[0].core_id and doc.status not in ("Cancelled", "Failed"):
+ 	cores = []
+ 	i = 0
+ 	for c in doc.cores:

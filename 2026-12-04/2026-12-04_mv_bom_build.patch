@@ -1,0 +1,325 @@
+--- a/mv_bom_build.server_script.py (2 Dec, rev6.3, 187eb54d)
++++ b/mv_bom_build.server_script.py (4 Dec, c8360d5e)
+@@ -777,12 +777,166 @@
+ 		if (r.item_group or "") == "Services" or ("%s" % (r.item_name or "",)).strip().upper().endswith("-SC"):
+ 			continue
+ 		hit.append(r.name)
++	CORE_HITS[0] = len(hit)
+ 	if len(hit) == 1:
+ 		return hit[0]
+-	NOTES.append("CHECK: core Item for %s %s: %s found" % (c.get("core_no"), pat.replace("%", ""), len(hit)))
++	if hit:
++		NOTES.append("CHECK: core Item for %s %s: %s found" % (c.get("core_no"), pat.replace("%", ""), len(hit)))
+ 	return None
+ 
+ 
++# ---- A NEW CORE, AS THE LT BUILD MAKES IT (user, 4 Dec 2026): "if the core is not available, make a new one as per the
++# LTCT, and use the material as per LTCT - the core does not change between LT and MV". When no core Item of the
++# design's size and grade exists, the build makes one the way dn_build does for an LT CT:
++#   Item   "Core <ID>x<OD>x<H> (<GRADE>)", whole mm, group SFG, HSN Design Note Settings hsn_core (85049010), stock Nos;
++#   BOM    the CRGO laminations - no lamination above Settings max_lamination_mm (50): the height split in as few equal
++#          parts as that takes, to the 5 mm (75 -> 35 + 40), each "CRGO Lamination <part> Mm - <GRADE>" at the design's
++#          core weight x part / height, in Kg - and the core insulation of Settings > Core BOM Insulation (when switched
++#          on): the rows of the core's shape and class (or Metering / Protection / PS), each layer the core's whole
++#          surface / the tape width (the pink tape only the inner and outer curved edges), as dn_build's insulation().
++# Only a ring (round) core: a rectangular MV core is listed as missing. The core weight is the design's (Item MVCT Core
++# core_weight_kg); without it the core is listed as missing. The core's BOM is its own (RM BOM) and the coil row names it.
++CORE_HITS = [0]
++NEW_CORES = {}
++S_DN = frappe.get_cached_doc("Design Note Settings")
++
++
++def s_dn(field, fallback):
++	v = S_DN.get(field)
++	if v is None or v == "":
++		return fallback
++	return v
++
++
++def class_key(value):
++	"""One class however it is written: 'CL 0.5' -> '0.5', '1.0' -> '1', 'CL0.2S' -> '0.2S', '5P10' as it is (dn_build)."""
++	t = ("%s" % (value or "",)).upper().replace("CLASS", "").replace("CL", "")
++	t = "".join(t.split()).replace("-", "").replace(":", "").replace(".0S", "S")
++	body = t
++	tail = ""
++	if body.endswith("S") and body[:-1].replace(".", "", 1).isdigit():
++		body = body[:-1]
++		tail = "S"
++	if body and body.replace(".", "", 1).isdigit():
++		return ("%g" % (flt(body),)) + tail
++	return t
++
++
++def split_height(h):
++	"""As few equal laminations as the maximum allows, to the 5 mm (dn_build): 70 -> 35 + 35, 75 -> 35 + 40."""
++	mx = flt(s_dn("max_lamination_mm", 50)) or 50
++	n = int(h / mx)
++	if n * mx < h:
++		n = n + 1
++	n = max(n, 1)
++	base = int(h / n / 5) * 5
++	parts = [base for k in range(n)]
++	left = h - base * n
++	i = n - 1
++	while i >= 0:
++		add = left
++		if i:
++			add = min(5, left)
++		parts[i] = parts[i] + add
++		left = left - add
++		i = i - 1
++	return parts
++
++
++def lamination_item(part, grade):
++	want = ("CRGO Lamination %g Mm - %s" % (part, grade)).upper()
++	for r in frappe.get_all("Item", filters={"item_name": ["like", "CRGO Lamination %g Mm%%" % (part,)], "disabled": 0}, fields=["name", "item_name"]):
++		nm = " ".join(("%s" % (r.item_name or "",)).upper().split())
++		if nm == want or nm.startswith(want + " "):
++			return r.name
++	return None
++
++
++def core_insulation(cid, cod, h, kind, ct_class, label):
++	"""dn_build's insulation() for a ring core: [{item, qty, uom, why}]."""
++	out = []
++	if not frappe.utils.cint(s_dn("core_insulation_on", 0)):
++		return out
++	tokens = [class_key(ct_class)]
++	k = ("%s" % (kind or "",)).upper()
++	tokens.append("PS" if k == "PS" else ("PROTECTION" if k.startswith("PROT") else "METERING"))
++	area = 2 * PI / 4 * (cod * cod - cid * cid) + PI * (cod + cid) * h
++	for r in S_DN.get("core_insulation_rows") or []:
++		if r.get("shape") and r.get("shape") != "Round":
++			continue
++		said = []
++		for t in ("%s" % (r.get("classes") or "",)).upper().split(","):
++			t = t.strip()
++			if t:
++				said.append(t if t in ("PS", "PROTECTION", "METERING") else class_key(t))
++		if not [t for t in tokens if t in said]:
++			continue
++		if not r.get("item") or not flt(r.get("width_mm")):
++			NOTES.append("%s: Settings > Core BOM Insulation row %s has no Item or width - left out" % (label, r.idx))
++			continue
++		width = flt(r.get("width_mm"))
++		if ("%s" % (r.get("covers") or "",)).upper().startswith("CORNER"):
++			per_layer = PI * (cid + cod)  # the pink tape: only the inner and outer curved edges
++		else:
++			per_layer = area / width
++		metres = per_layer / 1000 * (frappe.utils.cint(r.get("layers")) or 2)
++		uom = r.get("bom_uom") or "Meter"
++		if uom == "Kg":
++			if not flt(r.get("kg_per_metre")):
++				NOTES.append("%s: Settings > Core BOM Insulation row %s (%s) is in Kg but has no Kg per Metre - left out" % (label, r.idx, r.get("item")))
++				continue
++			qty = round(metres * flt(r.get("kg_per_metre")), 4)
++		else:
++			qty = round(metres, 2)
++		stock = frappe.db.get_value("Item", r.get("item"), "stock_uom")
++		if uom != stock and not frappe.db.get_value("UOM Conversion Detail", {"parent": r.get("item"), "parenttype": "Item", "uom": uom}, "conversion_factor"):
++			# as dn_build: never stops a build - booked 1 : 1 in the stock unit until a conversion is added
++			NOTES.append("CHECK: %s: %s is kept in %s and has no %s conversion - its %s %s are booked 1 : 1 until one is added (Item > UOMs)" % (
++				label, r.get("item"), stock, uom, qty, uom))
++			uom = stock
++		hit = None
++		for o in out:
++			if o["item"] == r.get("item"):
++				hit = o
++		if hit:
++			hit["qty"] = round(hit["qty"] + qty, 4)
++		else:
++			out.append({"item": r.get("item"), "qty": qty, "uom": uom, "why": "core insulation (%s)" % (r.get("covers") or "surface",), "bom_no": None})
++	return out
++
++
++def new_core(c):
++	"""The placeholder '(new) Core ...' for a core this build makes, or None (then it is listed as missing)."""
++	g = core_geometry(c)
++	label = "%s" % (c.get("core_no") or "core",)
++	grade = ("%s" % (c.get("core_material") or "",)).strip().upper()
++	if not g or not g[0] or not grade:
++		return None
++	cid = round(g[1])
++	cod = round(g[3])
++	h = round(g[5])
++	name = "Core %dx%dx%d (%s)" % (cid, cod, h, grade)
++	if NEW_CORES.get(name):
++		return NEW_CORES[name]["code"]
++	weight = flt(c.get("core_weight_kg"))
++	if weight <= 0:
++		MISSING.append("%s: no core weight on the design - the new core %s cannot be made (read the design file again)" % (label, name))
++		return None
++	lines = []
++	for part in split_height(h):
++		lam = lamination_item(part, grade)
++		if not lam:
++			MISSING.append("%s: no Item 'CRGO Lamination %g Mm - %s' for the new core %s" % (label, part, grade, name))
++			continue
++		lines.append({"item": lam, "qty": round(weight * part / h, 3), "uom": "Kg", "why": "CRGO lamination %g mm" % (part,), "bom_no": None})
++	lines = lines + core_insulation(cid, cod, h, c.get("kind"), c.get("ct_class"), label)
++	code = "(new) " + name
++	NEW_CORES[name] = {"code": code, "name": name, "lines": lines, "core_no": label}
++	NOTES.append("NEW CORE: %s - no core Item of this size and grade, made as the LT build makes it: %s" % (
++		name, "; ".join(["%s %s %s" % (l["item"], l["qty"], l["uom"]) for l in lines]) or "no rows"))
++	return code
++
++
+ def find_wire(swg):
+ 	s = ("%s" % (swg or "",)).lower().split("x")[0].strip()
+ 	if not s:
+@@ -1065,6 +1219,75 @@
+ 		  "resin_weight_kg": det.get("resin_weight_kg"),
+ 		  "cores": cores}
+ 
++# ---- THE FINISHED ITEM MUST BE THE DESIGN (user, 4 Dec 2026, DN-AGT-2026-00141): the class 0.5 / 5P10 design had been put
++# on F1CN148H-034, the CL1.0/5P10 Item. The Item's name - model, ratio, burden, classes - must say what the design's cores
++# say; otherwise nothing is built, and the plan names the Item that does fit (or says none exists: "Item Not Created /
++# Not Found" - the build never creates the finished Item, CT item verification rule).
++def name_tokens(name):
++	out = {}
++	parts = ("%s" % (name or "",)).split()
++	if parts:
++		out["model"] = parts[0]
++	for x in parts[1:]:
++		u = x.upper()
++		if "/" in x and u.endswith("A") and "ratio" not in out:
++			out["ratio"] = u
++		elif u.endswith("VA") and "burden" not in out:
++			out["burden"] = u
++		elif u.startswith("CL") and "class" not in out:
++			out["class"] = u[2:]
++	return out
++
++
++def item_fits(name, model, ratio, classes, burdens):
++	t = name_tokens(name)
++	if model and ("%s" % (t.get("model") or "",)).upper() != model.upper():
++		return False
++	if ratio and ("%s" % (t.get("ratio") or "",)).upper() != ratio.upper():
++		return False
++	if [class_key(x) for x in ("%s" % (t.get("class") or "",)).split("/") if x.strip()] != classes:
++		return False
++	ib = []
++	for x in ("%s" % (t.get("burden") or "",)).replace("VA", "").split("-"):
++		if x.strip():
++			ib.append(flt(x))
++	if burdens and ib:
++		if len(ib) == 1:
++			return not [b for b in burdens if b != ib[0]]
++		return ib == burdens
++	return True
++
++
++def items_for_design(model, ratio, classes, burdens):
++	out = []
++	for r in frappe.get_all("Item", filters={"item_name": ["like", "%s %s%%" % (model, ratio)], "disabled": 0},
++							fields=["name", "item_name", "item_group"], limit_page_length=500):
++		u = ("%s" % (r.name,)).upper()
++		if r.item_group in ("SFG", "Services") or u.startswith("AS-") or u.startswith("CO") or u.startswith("PR-") or u.startswith("SC-"):
++			continue
++		if item_fits(r.item_name, model, ratio, classes, burdens):
++			out.append(r.name)
++	return out
++
++
++design_classes = [class_key(c.get("ct_class")) for c in cores]
++design_burdens = [flt(c.get("burden_va")) for c in cores if flt(c.get("burden_va"))]
++if len(design_burdens) != len(cores):
++	design_burdens = []
++if [x for x in design_classes if x] and not item_fits(item.item_name, design["model"], ratio_text(item.item_name), design_classes, design_burdens):
++	right = items_for_design(design["model"], ratio_text(item.item_name), design_classes, design_burdens)
++	want = "%s %s %s CL%s" % (design["model"], ratio_text(item.item_name), "-".join(["%g" % (b,) for b in design_burdens]) + "VA" if design_burdens else "",
++							 "/".join([("%s" % (c.get("ct_class") or "",)).upper() for c in cores]))
++	if len(right) == 1:
++		MISSING.append("the finished Item %s (%s) is not this design (%s) - set %s (%s) on the note, read the design file again, then build" % (
++			item.name, item.item_name, want, right[0], frappe.db.get_value("Item", right[0], "item_name")))
++	elif right:
++		MISSING.append("the finished Item %s (%s) is not this design (%s) - more than one Item fits: %s; set the right one on the note" % (
++			item.name, item.item_name, want, ", ".join(right[:6])))
++	else:
++		MISSING.append("the finished Item %s (%s) is not this design (%s) - Item Not Created / Not Found: create it, set it on the note, then build" % (
++			item.name, item.item_name, want))
++
+ # The model's own hardware list (user, 22 Nov 2026): MV ALL EXEL BOM CT & PT - 11KV CT.xlsx, 22KV CT.xlsx,
+ # 33KV CT.xlsx, one sheet per model; red rows (old, not used), the rule items, copper wire and cores left out.
+ # Used when the Item has no BOM of its own: [code, qty, uom, name].
+@@ -1170,7 +1393,10 @@
+ 					if ("x%g" % (g[5],)) not in nm:
+ 						NOTES.append("CHECK: %s design height %s, the coil's core %s is another height - kept" % (c.get("core_no"), g[5], r.item_name))
+ 	if not code:
++		CORE_HITS[0] = -1
+ 		code = find_core_item(c)
++		if not code and CORE_HITS[0] == 0:
++			code = new_core(c)
+ 	if not code:
+ 		MISSING.append("the core Item for %s (%s x %s x %s %s) - none found, or more than one" % (
+ 			c.get("core_no"), c.get("core_id"), c.get("core_od"), c.get("core_height_mm"), c.get("core_material") or ""))
+@@ -1219,7 +1445,11 @@
+ 	if cp["item"]:
+ 		CORE_ITEMS[cp["item"]] = 1
+ for l in coil_lines:
+-	if CORE_ITEMS.get(l["item"]):
++	if CORE_ITEMS.get(l["item"]) and ("%s" % (l["item"],)).startswith("(new)"):
++		l["dne"] = 0
++		l["bom_no"] = "(new BOM)"
++		l["why"] = (l.get("why") or "") + " - new core, on its own new BOM"
++	elif CORE_ITEMS.get(l["item"]):
+ 		own = active_boms(l["item"])
+ 		l["dne"] = 0
+ 		l["bom_no"] = own[0] if own else None
+@@ -1240,7 +1470,10 @@
+ 	for cp in core_plan:
+ 		c = cores[k]
+ 		lines = []
+-		if cp["item"]:
++		if cp["item"] and ("%s" % (cp["item"],)).startswith("(new)"):
++			lines.append({"item": cp["item"], "qty": 1, "uom": "Nos", "dne": 0, "bom_no": "(new BOM)", "core": 1,
++						  "why": "%s - new core, on its own new BOM" % (cp["no"],)})
++		elif cp["item"]:
+ 			own = active_boms(cp["item"])
+ 			lines.append({"item": cp["item"], "qty": 1, "uom": "Nos", "dne": 0, "bom_no": own[0] if own else None, "core": 1,
+ 						  "why": "%s - %s" % (cp["no"], ("on its own BOM %s" % (own[0],)) if own else "bought (no BOM)")})
+@@ -1263,6 +1496,8 @@
+ # BOM; p["assy"] and p["fg"] cover the rule rows and whatever was kept from the old BOM.
+ for cl in COILS:
+ 	validate_rows("COIL" + ((" %s" % (cl["no"],)) if cl["no"] else ""), cl["lines"])
++for nc in NEW_CORES:
++	validate_rows("CORE " + nc, NEW_CORES[nc]["lines"])
+ validate_rows("ASSY", p["assy"])
+ validate_rows("PRIMARY", p["primary"])
+ validate_rows("FG", p["fg"])
+@@ -1296,6 +1531,33 @@
+ 		frappe.throw("Not built - nothing was changed. Another build of %s finished while this one was waiting, and its default BOM is now %s. Open 2. Create MV BOM again to see the new plan." % (
+ 			item.name, default_now or "none"))
+ 
++# ---- the new cores (user, 4 Dec 2026): Item + its own BOM, before the coils that take them
++for nc in NEW_CORES:
++	ncd = NEW_CORES[nc]
++	if action == "build":
++		if not frappe.db.exists("Item", ncd["name"]):
++			frappe.get_doc({"doctype": "Item", "item_code": ncd["name"], "item_name": ncd["name"], "description": ncd["name"],
++							"item_group": "SFG", "stock_uom": "Nos", "gst_hsn_code": s_dn("hsn_core", "85049010"),
++							"is_stock_item": 1, "include_item_in_manufacturing": 1,
++							"taxes": [{"item_tax_template": R["sfg_tax"]}]}).insert()
++			LOG.append("Core Item created: %s (%s)" % (ncd["name"], ncd["core_no"]))
++		nb = bom_for(ncd["name"], ncd["lines"], 1, "CORE")
++		for cl in COILS:
++			for l in cl["lines"]:
++				if l["item"] == ncd["code"]:
++					l["item"] = ncd["name"]
++					l["bom_no"] = nb
++		for l in coil_lines:
++			if l["item"] == ncd["code"]:
++				l["item"] = ncd["name"]
++				l["bom_no"] = nb
++		for cp in core_plan:
++			if cp["item"] == ncd["code"]:
++				cp["item"] = ncd["name"]
++	else:
++		bom_for(ncd["code"], ncd["lines"], 1, "CORE")
++		LOG.append("Core %s will be created (%s) with its own BOM" % (ncd["name"], ncd["core_no"]))
++
+ coil_item = None
+ assy_item = None
+ if a and not template:
