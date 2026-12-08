@@ -1,0 +1,634 @@
+diff --git a/mv_work_orders.server_script.py b/mv_work_orders.server_script.py
+index 1faa343..72799fb 100644
+--- a/mv_work_orders.server_script.py
++++ b/mv_work_orders.server_script.py
+@@ -34,13 +34,14 @@
+ 
+ so_name = frappe.form_dict.get("sales_order")
+ action = frappe.form_dict.get("action") or "plan"
++WRITE = action in ("make", "switch")   # "switch": move ONE lot's assembly outdoors <-> in-house (do_switch)
+ if not so_name:
+ 	frappe.throw("sales_order is required")
+ so = frappe.get_doc("Sales Order", so_name)
+ if not so.has_permission("read"):
+ 	frappe.throw("You may not open %s." % (so_name,))
+ # frappe.has_permission is not in the Server Script sandbox; the document method is (as mv_bom_build)
+-if action == "make" and not frappe.new_doc("Work Order").has_permission("create"):
++if WRITE and not frappe.new_doc("Work Order").has_permission("create"):
+ 	frappe.throw("Nothing drafted - you may not create Work Orders.")
+ if so.docstatus != 1:
+ 	frappe.throw("%s is not submitted." % (so_name,))
+@@ -117,12 +118,14 @@ def sb_of(as_item):
+ 
+ 
+ def job_load(sup):
+-	"""CTs still to come back from a job worker: open Subcontracting Orders, ordered - received (as Auto Production)."""
++	"""MV assemblies still to come back from a job worker: AS- rows of its open Subcontracting Orders, ordered - received.
++	Only AS- rows (user, 5 Dec 2026): the same job workers also take LT / other subcontract work, which is not this load."""
+ 	if sup in LOAD:
+ 		return LOAD[sup]
+ 	r = frappe.db.sql("""SELECT SUM(GREATEST(IFNULL(soi.qty, 0) - IFNULL(soi.received_qty, 0), 0)) AS cts
+ 		FROM `tabSubcontracting Order` sco LEFT JOIN `tabSubcontracting Order Item` soi ON soi.parent = sco.name
+-		WHERE sco.supplier = %(s)s AND sco.docstatus < 2 AND sco.status NOT IN ('Completed', 'Closed', 'Cancelled')""",
++		WHERE sco.supplier = %(s)s AND sco.docstatus < 2 AND sco.status NOT IN ('Completed', 'Closed', 'Cancelled')
++		AND soi.item_code LIKE 'AS-%%'""",
+ 					  {"s": sup}, as_dict=True)
+ 	LOAD[sup] = flt(r[0].cts) if r else 0.0
+ 	return LOAD[sup]
+@@ -144,6 +147,132 @@ def job_worker(as_item):
+ 	return [best, "new item - less open load (%g CTs on open Subcontracting Orders)" % job_load(best)]
+ 
+ 
++# ROUTING BY kV, LOAD AND 70 / 30 (user, 5 Dec 2026): 3.3 / 6.6 / 11 kV -> RJ Enterprises (S0709), 22 / 33 kV ->
++# Dreamtek Electrical (S0706). The job worker's LOAD = CTs on its open Subcontracting Orders not yet received (sent and
++# not back, plus ordered with the material still in our store - job_load). A line goes OUTDOOR only while:
++#   (1) that job worker's load + this line stays within its maximum (mv_job_worker_max), and
++#   (2) this month's outdoor share of that kV group is below mv_outdoor_share % (70: 70 % outside, 30 % in-house).
++# Otherwise IN-HOUSE (WA- work order). Every value in Design Note Settings, these are the defaults.
++def json_setting(field, fallback):
++	v = setting(field, None)
++	if not v:
++		return fallback
++	try:
++		return json.loads(v) if isinstance(v, str) else v
++	except Exception:
++		return fallback
++
++
++ROUTE_KV = json_setting("mv_route_kv", [[11.0, "S0709"], [33.0, "S0706"]])
++JW_MAX = json_setting("mv_job_worker_max", {"S0709": 200, "S0706": 120})
++OUT_SHARE = flt(setting("mv_outdoor_share", 70))
++MONTH = {}   # job worker -> [outdoor CTs this month, in-house CTs this month] of its kV group (incl. this run's plan)
++
++# LOTS (user, 8 Dec 2026: "use this split logic"): a line is made in lots as "Sales Order Auto Production" splits MV -
++# 9 up to 11 kV (3.3 / 6.6 / 11), 6 above (22 / 33 kV) - lots of the split size, the last one the remainder
++# (qty 20 at 11 kV -> 9, 9, 2). Each lot is ONE FG work order with its own set, and each lot is routed on its own
++# (outdoor or in-house by the kV / load / 70 % rule above), so a big line can go partly outside, partly in-house.
++SPLIT_KV = json_setting("mv_split_kv", [[11.0, 9], [33.0, 6]])
++
++
++def lot_size(kv):
++	rows = sorted(SPLIT_KV, key=lambda x: flt(x[0]))
++	for r in rows:
++		if kv and kv <= flt(r[0]) + 0.0001:
++			return flt(r[1])
++	return flt(rows[-1][1]) if rows else 0.0
++
++
++def make_lots(qty, split):
++	"""As Sales Order Auto Production's nk_make_batches: qty >= split -> lots of split, the last the remainder."""
++	qty = flt(qty)
++	split = flt(split)
++	if split <= 0 or qty < split:
++		return [qty]
++	out = []
++	left = qty
++	while left > 0.000001:
++		out.append(min(split, left))
++		left = left - split
++	return out
++
++
++def kv_worker(kv):
++	"""The job worker of this kV, or None (kV not in mv_route_kv)."""
++	for r in sorted(ROUTE_KV, key=lambda x: flt(x[0])):
++		if kv and kv <= flt(r[0]) + 0.0001:
++			return r[1]
++	return None
++
++
++def month_split(sup):
++	"""[outdoor, in-house] assembly CTs of this month for the kV group of this job worker."""
++	if sup in MONTH:
++		return MONTH[sup]
++	start = frappe.utils.get_first_day(frappe.utils.nowdate())
++	r = frappe.db.sql("""SELECT SUM(IFNULL(soi.qty, 0)) AS q FROM `tabSubcontracting Order Item` soi
++		JOIN `tabSubcontracting Order` sco ON sco.name = soi.parent
++		WHERE sco.supplier = %(s)s AND sco.docstatus < 2 AND sco.status != 'Cancelled' AND sco.transaction_date >= %(d)s
++		AND soi.item_code LIKE 'AS-%%'""", {"s": sup, "d": start}, as_dict=True)
++	out = flt(r[0].q) if r else 0.0
++	inn = 0.0
++	for w in frappe.db.sql("""SELECT wo.qty, it.item_name FROM `tabWork Order` wo JOIN `tabItem` it ON it.name = wo.production_item
++		WHERE wo.production_item LIKE 'AS-%%' AND wo.docstatus < 2 AND wo.status != 'Cancelled' AND wo.creation >= %(d)s""",
++						   {"d": start}, as_dict=True):
++		if kv_worker(model_kv(w.item_name)) == sup:
++			inn = inn + flt(w.qty)
++	MONTH[sup] = [out, inn]
++	return MONTH[sup]
++
++
++def route_line(as_item, kv, qty):
++	"""[supplier or None, why] for one line by the 5 Dec 2026 rule."""
++	sup = kv_worker(kv)
++	if not sup:
++		jw = job_worker(as_item)
++		return [jw[0], "%s kV is not in mv_route_kv - %s" % (kv, jw[1])]
++	name = frappe.db.get_value("Supplier", sup, "supplier_name") or sup
++	load = job_load(sup)
++	mx = flt(JW_MAX.get(sup)) if isinstance(JW_MAX, dict) else 0
++	ms = month_split(sup)
++	tot = ms[0] + ms[1]
++	share = (ms[0] / tot * 100.0) if tot else 0.0
++	if mx and load + qty > mx:
++		return [None, "%s full: %g pending + %g > max %g" % (name, load, qty, mx)]
++	if tot and share >= OUT_SHARE:
++		return [None, "this month %.0f %% of %s's kV group already outside (target %g %%)" % (share, name, OUT_SHARE)]
++	return [sup, "%g kV -> %s; pending %g + %g of max %g; this month %.0f %% outside (target %g %%)" % (
++		kv, name, load, qty, mx, share, OUT_SHARE)]
++
++
++ORDER = {}   # Sales Order line -> {"out": assemblies outdoors so far, "qty": the line's assemblies, "lots": number of lots}
++
++
++def route_order(as_item, kv, qty, od):
++	"""[supplier or None, why] for one lot of a line made in 2+ lots: EACH ORDER 70 / 30 (user, 8 Dec 2026). The lot
++	goes outdoors only while this line's outdoor quantity, with the lot, stays within mv_outdoor_share % of the line
++	(whole lots, never cut: 20 at 11 kV = 9 out, 9 in, 2 out); and the job worker's maximum still holds. A line of ONE
++	lot has nothing to split and follows the monthly share (route_line)."""
++	sup = kv_worker(kv)
++	why_k = ""
++	if not sup:
++		jw = job_worker(as_item)
++		sup = jw[0]
++		why_k = "%s kV is not in mv_route_kv - %s; " % (kv, jw[1])
++		if not sup:
++			return [None, why_k]
++	name = frappe.db.get_value("Supplier", sup, "supplier_name") or sup
++	cap = od["qty"] * OUT_SHARE / 100.0
++	if od["out"] + qty > cap + 0.000001:
++		return [None, "order 70/30: %g of %g already outdoors, +%g would pass %g %% (%g)" % (od["out"], od["qty"], qty, OUT_SHARE, cap)]
++	load = job_load(sup)
++	mx = flt(JW_MAX.get(sup)) if isinstance(JW_MAX, dict) else 0
++	if mx and load + qty > mx:
++		return [None, "%s full: %g pending + %g > max %g" % (name, load, qty, mx)]
++	return [sup, "%s%g kV -> %s; order 70/30: %g + %g of %g outdoors (cap %g); pending %g + %g of max %g" % (
++		why_k, kv, name, od["out"], qty, od["qty"], cap, load, qty, mx)]
++
++
+ def outdoor_ordered(line, as_item):
+ 	"""How many of this line's assemblies are already ordered outdoors (subcontract Purchase Orders, not cancelled)."""
+ 	tot = 0.0
+@@ -163,11 +292,101 @@ def supplied_wh(code):
+ 	return WH["assy"][0]
+ 
+ 
+-def make_outdoor(line, a, qty, fg_wo, said):
++WO_META = frappe.get_meta("Work Order")
++
++
++def set_wo_sco(wo, sco):
++	"""The lot's Subcontracting Order on its FG work order: "Subcontracting Order" (custom_subcontracting_order) and, where
++	the site has it, "Subcontracting Order Ref" (subcontracting_order - on test, NOT on production, 8 Dec 2026)."""
++	v = {"custom_subcontracting_order": sco}
++	if WO_META.has_field("subcontracting_order"):
++		v["subcontracting_order"] = sco
++	frappe.db.set_value("Work Order", wo, v)
++
++
++ADOPTED = {}   # AS- Item -> its later-made Subcontracting Orders already checked on this run
++
++
++def finish_sco(sco, a):
++	"""What the outdoor order puts on its Subcontracting Order: the assembly's BOM, RM Warehouse, this Sales Order and
++	customer, and where each part sent to the job worker is taken from (supplied_wh)."""
++	for r in sco.items:
++		if r.item_code == a["item"]:
++			r.bom = a["bom"]
++			r.warehouse = WH["assy"][1]
++			r.sales_order = so.name
++	sco.custom_sales_order = so.name
++	sco.custom_customer = so.customer
++	sco.custom_customer_name = PARTY
++	sco.save()
++	sco.reload()
++	for r in sco.get("supplied_items") or []:
++		w = supplied_wh(r.rm_item_code)
++		if r.reserve_warehouse != w:
++			r.reserve_warehouse = w
++	sco.save()
++	frappe.db.commit()
++
++
++def adopt_scos(a, said):
++	"""A lot whose subcontract PO was left a draft (no rate, approval) gets its Subcontracting Order from ERPNext when
++	the PO is submitted later (Buying Settings "Auto Create Subcontracting Order") - a bare one. On the next run it is
++	finished as the button's own (finish_sco), so link_sco can find it by this Sales Order."""
++	if not WRITE:
++		return
++	pos = []
++	for r in frappe.get_all("Purchase Order Item", filters={"fg_item": a["item"], "sales_order": so.name, "docstatus": 1,
++															 "parenttype": "Purchase Order"}, fields=["parent"]):
++		if r.parent not in pos:
++			pos.append(r.parent)
++	for p in pos:
++		for s in frappe.get_all("Subcontracting Order", filters={"purchase_order": p, "docstatus": 0}, fields=["name", "custom_sales_order"]):
++			# ERPNext takes the BOM from the AS- Item's Subcontracting BOM, which may still name an OLD assembly BOM
++			# (test 8 Dec 2026: SB-02322 -> BOM-AS-FG02083-001, the FG BOM's assembly is -011) - the design's BOM wins
++			off = [r.name for r in frappe.get_all("Subcontracting Order Item", filters={"parent": s.name, "item_code": a["item"]},
++												  fields=["name", "bom"]) if r.bom != a["bom"]]
++			if s.custom_sales_order and not off:
++				continue
++			finish_sco(frappe.get_doc("Subcontracting Order", s.name), a)
++			said.append("Subcontracting Order %s (from PO %s) completed: BOM %s, Sales Order, customer and warehouses set" % (s.name, p, a["bom"]))
++
++
++def link_sco(fg_wo, a, qty, said):
++	"""Put the outdoor lot's Subcontracting Order on its FG work order (user, 8 Dec 2026), in both fields the site keeps
++	(custom_subcontracting_order "Subcontracting Order" and subcontracting_order "Subcontracting Order Ref", mirrored by
++	"Work Order - Mirror Subcontracting Order Link"). An FG work order that has one keeps it. Otherwise the oldest
++	Subcontracting Order of this Sales Order for this AS- Item and this quantity that no work order names yet - so a
++	lot whose PO was still a draft gets its SCO on the next run, after the PO is submitted. Returns the SCO or None."""
++	if not fg_wo or fg_wo.startswith("("):
++		return None
++	if WRITE and not ADOPTED.get(a["item"]):
++		ADOPTED[a["item"]] = 1
++		adopt_scos(a, said)
++	have = frappe.db.get_value("Work Order", fg_wo, "custom_subcontracting_order")
++	if have:
++		return have
++	if not WRITE:
++		return None
++	as_item = a["item"]
++	for r in frappe.get_all("Subcontracting Order", filters={"custom_sales_order": so.name, "docstatus": ["<", 2]},
++							fields=["name"], order_by="creation asc"):
++		if frappe.db.exists("Work Order", {"custom_subcontracting_order": r.name, "docstatus": ["<", 2]}):
++			continue
++		q = 0.0
++		for it in frappe.get_all("Subcontracting Order Item", filters={"parent": r.name, "item_code": as_item}, fields=["qty"]):
++			q = q + flt(it.qty)
++		if q and q - flt(qty) < 0.000001 and flt(qty) - q < 0.000001:
++			set_wo_sco(fg_wo, r.name)
++			frappe.db.commit()
++			said.append("%s: Subcontracting Order %s linked (assembly %s x %s outdoors)" % (fg_wo, r.name, as_item, qty))
++			return r.name
++	return None
++
++
++def make_outdoor(line, a, qty, fg_wo, said, rt):
+ 	"""The subcontract Purchase Order + Subcontracting Order of one outdoor assembly lot. Returns their names."""
+-	rt = ROUTE[line.name]
+ 	sup = rt["supplier"]
+-	if action != "make":
++	if not WRITE:
+ 		return "(new outdoor order - %s)" % (sup,)
+ 	swh = VENDOR_WH.get(sup)
+ 	if not swh:
+@@ -223,24 +442,12 @@ def make_outdoor(line, a, qty, fg_wo, said):
+ 							  "items": [{"item_code": a["item"], "qty": qty, "bom": a["bom"], "warehouse": WH["assy"][1], "schedule_date": sched,
+ 										 "purchase_order_item": pi.name, "subcontracting_conversion_factor": 1}]})
+ 		sco.insert()
+-	for r in sco.items:
+-		if r.item_code == a["item"]:
+-			r.bom = a["bom"]
+-			r.warehouse = WH["assy"][1]
+-			r.sales_order = so.name
+-	sco.custom_sales_order = so.name
+-	sco.custom_customer = so.customer
+-	sco.custom_customer_name = PARTY
+-	sco.save()
+-	sco.reload()
+-	for r in sco.get("supplied_items") or []:
+-		w = supplied_wh(r.rm_item_code)
+-		if r.reserve_warehouse != w:
+-			r.reserve_warehouse = w
+-	sco.save()
+-	frappe.db.commit()
+-	said.append("Assembly %s x %s outdoors at %s: subcontract PO %s (submitted), Subcontracting Order %s (draft - submit it when the coils and the primary are made)"
+-				% (a["item"], qty, sup, po.name, sco.name))
++	finish_sco(sco, a)
++	if not fg_wo.startswith("("):
++		set_wo_sco(fg_wo, sco.name)
++		frappe.db.commit()
++	said.append("Assembly %s x %s outdoors at %s: subcontract PO %s (submitted), Subcontracting Order %s (draft - submit it when the coils and the primary are made), linked on %s"
++				% (a["item"], qty, sup, po.name, sco.name, fg_wo))
+ 	return po.name + " / " + sco.name
+ 
+ 
+@@ -325,7 +532,7 @@ def draft(kind, item, bom, qty, ws, extra, said):
+ 	v = common(ws)
+ 	v.update({"naming_series": SERIES[kind], "production_item": item, "bom_no": bom, "qty": qty})
+ 	v.update(extra)
+-	if action != "make":
++	if not WRITE:
+ 		return "(new %s)" % (kind,)
+ 	wo = frappe.get_doc(v)
+ 	wo.insert()
+@@ -347,7 +554,7 @@ def lock():
+ 	from the snapshot its transaction took before it waited, so it did not see the first request's work order
+ 	and drafted the same core twice. Committing ends that transaction; the locking read opens a new one, and
+ 	every read after it sees what was committed while this request waited."""
+-	if action == "make":
++	if WRITE:
+ 		frappe.db.commit()
+ 		frappe.db.get_value("Sales Order", so.name, "name", for_update=True)
+ 
+@@ -358,7 +565,7 @@ def is_coil(r):
+ 	return ("%s" % (r["name"] or "",)).upper().startswith("COIL") or (code.startswith("CO") and code[2:3].isdigit())
+ 
+ 
+-def make_set(line, fg, fg_bom, a, coils, pr, ws, wf, qty, info, said):
++def make_set(line, fg, fg_bom, a, coils, pr, ws, wf, qty, info, said, rt):
+ 	"""One MV set (cores, coil, assembly, primary) under ONE FG work order, sized by THAT work order's quantity.
+ 	"Sales Order Auto Production" raises an MV line's FG work orders in lots (9 up to 11 kV, 6 above), so a line
+ 	may have several; each gets its own set (review of 1 Dec 2026 - the whole line's quantity used to be made
+@@ -367,7 +574,7 @@ def make_set(line, fg, fg_bom, a, coils, pr, ws, wf, qty, info, said):
+ 	if wf:
+ 		fg_wo = wf.name
+ 		info["stages"].append(["FG", fg, fg_bom, wf.qty, fg_wo + " (there)"])
+-		if wf.docstatus == 0 and cint(wf.use_multi_level_bom) and action == "make":
++		if wf.docstatus == 0 and cint(wf.use_multi_level_bom) and WRITE:
+ 			# the material list must be rebuilt too (1 Dec 2026, proven on test WF-17066): a multi-level work order's
+ 			# rows are the EXPLODED raw materials (42 for FG04801), and only taking the tick off kept them - the FG
+ 			# would issue every material a second time beside the stages. An empty list makes ERPNext set it afresh
+@@ -435,15 +642,16 @@ def make_set(line, fg, fg_bom, a, coils, pr, ws, wf, qty, info, said):
+ 
+ 	# 3. assembly - OUTDOORS (rev6.3) when the line's route says so: a subcontract PO + Subcontracting Order instead of WA-
+ 	stages_in = [["assy", "Assembly", a["item"], a["bom"], q_assy], ["primary", "Primary", pr["item"], pr["bom"], q_pri]]
+-	rt = ROUTE.get(line.name) or {}
++	rt = rt or {}
+ 	if rt.get("out"):
+ 		stages_in = [stages_in[1]]
+ 		lock()
+ 		CUM[a["item"]] = flt(CUM.get(a["item"])) + q_assy
+ 		if outdoor_ordered(line, a["item"]) >= CUM[a["item"]] - 0.000001:
+-			info["stages"].append(["Assembly", a["item"], a["bom"], q_assy, "outdoors at %s (ordered)" % (rt["supplier"],)])
++			sco_n = link_sco(fg_wo, a, q_assy, said)
++			info["stages"].append(["Assembly", a["item"], a["bom"], q_assy, "outdoors at %s (ordered%s)" % (rt["supplier"], (", " + sco_n) if sco_n else "")])
+ 		else:
+-			n = make_outdoor(line, a, q_assy, fg_wo, said)
++			n = make_outdoor(line, a, q_assy, fg_wo, said, rt)
+ 			info["stages"].append(["Assembly", a["item"], a["bom"], q_assy, n])
+ 	# 3. assembly (in-house), 4. primary
+ 	for st in stages_in:
+@@ -458,14 +666,202 @@ def make_set(line, fg, fg_bom, a, coils, pr, ws, wf, qty, info, said):
+ 		info["stages"].append([st[1], st[2], st[3], st[4], n])
+ 
+ 	# the FG work order names its cores (the MVCT Work Order print takes the core job card numbers from it)
+-	if action == "make" and not fg_wo.startswith("("):
++	if WRITE and not fg_wo.startswith("("):
+ 		names = ", ".join([x for x in core_names if not x.startswith("(")])
+ 		if names and (frappe.db.get_value("Work Order", fg_wo, "custom_core_work_order") or "") != names:
+ 			frappe.db.set_value("Work Order", fg_wo, "custom_core_work_order", names)
+ 		frappe.db.commit()
+ 
+ 
+-for line in so.items:
++def plan_lot(line, a, sbx, line_kv, q, fg_wo):
++	"""The route of ONE lot: {"out", "supplier", "why", "service_item"}. A lot that already has its in-house assembly
++	work order stays in-house; one already ordered outdoors (this line's subcontract POs not yet taken by an earlier lot)
++	stays outdoors; a new lot is routed by route_line and counted in the next lots' load and monthly share."""
++	rt = {"out": 0, "supplier": None, "why": "", "service_item": None}
++	if not sbx:
++		rt["why"] = "%s has no active Subcontracting BOM" % (a["item"],)
++		return rt
++	if line.idx in INHOUSE:
++		rt["why"] = "ticked \"Assemble in-house\""
++		return rt
++	q_assy = q * a["per"]
++	od = ORDER.get(line.name) or {"out": 0.0, "qty": q_assy, "lots": 1}
++	ORDER[line.name] = od
++	if fg_wo and existing(fg_wo, a["item"]):
++		rt["why"] = "its assembly work order is already there"
++		return rt
++	# a lot whose FG work order names a live Subcontracting Order is outdoors (also after "Move assembly outdoors")
++	lk = frappe.db.get_value("Work Order", fg_wo, "custom_subcontracting_order") if fg_wo else None
++	if lk and cint(frappe.db.get_value("Subcontracting Order", lk, "docstatus")) < 2 and sbx.service_item:
++		rt.update({"out": 1, "supplier": frappe.db.get_value("Subcontracting Order", lk, "supplier"), "why": "ordered outdoors (%s)" % (lk,),
++				   "service_item": sbx.service_item})
++		od["out"] = od["out"] + q_assy
++		return rt
++	if lk:
++		# its Subcontracting Order was cancelled by hand, not with Assembly > Move (test, 8 Dec 2026: F-21541)
++		pon = frappe.db.get_value("Subcontracting Order", lk, "purchase_order")
++		if pon and cint(frappe.db.get_value("Purchase Order", pon, "docstatus")) == 1 and sbx.service_item:
++			rt.update({"out": 1, "supplier": frappe.db.get_value("Purchase Order", pon, "supplier"), "service_item": sbx.service_item,
++					   "why": "CHECK: Subcontracting Order %s was cancelled by hand, its PO %s is still open - press Assembly > Move "
++							  "assembly in-house on the FG work order, or make a new Subcontracting Order from the PO" % (lk, pon)})
++			od["out"] = od["out"] + q_assy
++			return rt
++		if WRITE:
++			set_wo_sco(fg_wo, None)   # SCO and PO both cancelled: the lot is open again
++	if outdoor_ordered(line, a["item"]) - flt(CUM.get(a["item"])) >= q_assy - 0.000001 and sbx.service_item:
++		po = frappe.get_all("Purchase Order Item", filters={"fg_item": a["item"], "sales_order": so.name, "docstatus": ["<", 2],
++															 "parenttype": "Purchase Order"}, fields=["parent"], order_by="creation asc", limit_page_length=1)
++		sup = frappe.db.get_value("Purchase Order", po[0].parent, "supplier") if po else None
++		rt.update({"out": 1, "supplier": sup, "why": "already ordered outdoors", "service_item": sbx.service_item})
++		od["out"] = od["out"] + q_assy
++		return rt
++	if od["lots"] > 1:
++		jw = route_order(a["item"], line_kv, q_assy, od)
++	else:
++		jw = route_line(a["item"], line_kv, q_assy)
++	if jw[0] and sbx.service_item:
++		od["out"] = od["out"] + q_assy
++		rt.update({"out": 1, "supplier": jw[0], "why": jw[1], "service_item": sbx.service_item})
++	else:
++		rt["why"] = jw[1] if not jw[0] else "Subcontracting BOM %s has no service item" % (sbx.name,)
++	# this lot counts in the next lots' load and monthly share (user, 5 Dec 2026)
++	grp = rt["supplier"] if rt["out"] else kv_worker(line_kv)
++	if grp:
++		ms = month_split(grp)
++		if rt["out"]:
++			ms[0] = ms[0] + q_assy
++			LOAD[grp] = job_load(grp) + q_assy
++		else:
++			ms[1] = ms[1] + q_assy
++	return rt
++
++
++def lot_text(n, q, rt):
++	if rt["out"]:
++		return "Lot %s (%g): Outdoor - %s (%s)" % (n, q, rt["supplier"], rt["why"])
++	return "Lot %s (%g): In-house (%s)" % (n, q, rt["why"])
++
++
++# ------------------------------------------------------------------ MOVE ONE LOT'S ASSEMBLY (user, 8 Dec 2026)
++# Booked outdoors and now urgent (or the other way round): ONLY that lot's assembly changes - the FG work order, its
++# cores, coils and primary stay as they are.
++#   to "inhouse": the lot's Subcontracting Order is cancelled (a draft one deleted) and its subcontract PO cancelled
++#                 (draft deleted); the FG work order's Subcontracting Order link is cleared; an in-house assembly
++#                 work order (WA-) is drafted under the FG work order.
++#   to "outdoor": the lot's WA- is cancelled (draft deleted); a subcontract PO + Subcontracting Order is made for the
++#                 lot (make_outdoor - the kV job worker, or the supplier given) and linked on the FG work order.
++# Refused - nothing changed - once material has gone: the job worker has been sent parts or has returned assemblies
++# (bring them back to the store first), or the WA- has material issued or output booked.
++def do_switch():
++	wo_name = frappe.form_dict.get("work_order")
++	to = (frappe.form_dict.get("to") or "").strip().lower()
++	if to not in ("inhouse", "outdoor"):
++		frappe.throw("to must be inhouse or outdoor")
++	fw = frappe.get_doc("Work Order", wo_name)
++	if fw.sales_order != so.name or fw.docstatus == 2:
++		frappe.throw("%s is not a live FG work order of %s." % (wo_name, so.name))
++	line = None
++	for l in so.items:
++		if l.name == fw.sales_order_item:
++			line = l
++	if not line:
++		frappe.throw("%s names no line of %s." % (wo_name, so.name))
++	a = sub(rows_of(fw.bom_no), "ASSY", "AS-")
++	if not a or not a["bom"]:
++		frappe.throw("%s's BOM %s has no assembly (AS-) - not an MV set." % (wo_name, fw.bom_no))
++	q_assy = flt(fw.qty) * a["per"]
++	kv = model_kv(line.item_name or fw.production_item)
++	ws = WS_MV_LT11 if kv <= 11 else WS_MV
++	said = []
++	wa = existing(fw.name, a["item"])
++	lk = fw.get("custom_subcontracting_order")
++	dead = None   # the linked SCO was cancelled by hand (not with this button) - its PO may still be open
++	if lk and cint(frappe.db.get_value("Subcontracting Order", lk, "docstatus")) == 2:
++		dead = lk
++		lk = None
++	if to == "inhouse":
++		if wa:
++			frappe.throw("%s is already in-house: assembly work order %s." % (wo_name, wa.name))
++		if not lk and not dead:
++			frappe.throw("%s names no Subcontracting Order (its subcontract PO may still be a draft - submit it and press "
++						 "MV Work Orders once, or delete the draft PO and press MV Work Orders with \"Assemble in-house\")." % (wo_name,))
++		s = frappe.get_doc("Subcontracting Order", lk) if lk else None
++		if s:
++			sent = 0.0
++			for r in s.get("supplied_items") or []:
++				sent = sent + flt(r.supplied_qty)
++			got = 0.0
++			for r in s.items:
++				got = got + flt(r.received_qty)
++			if sent > 0 or got > 0:
++				frappe.throw("Not moved: %s has %g parts sent to %s and %g assemblies received. Bring the parts back to the store "
++							 "(Return of Components on the Subcontracting Order) first." % (lk, sent, s.supplier, got))
++		pon = s.purchase_order if s else frappe.db.get_value("Subcontracting Order", dead, "purchase_order")
++		po = frappe.get_doc("Purchase Order", pon) if pon else None
++		if po and len(po.items) > 1:
++			frappe.throw("Not moved: PO %s has %s rows - only a PO of this one lot is cancelled here." % (po.name, len(po.items)))
++		if po and not s and frappe.db.exists("Subcontracting Order", {"purchase_order": po.name, "docstatus": ["<", 2]}):
++			frappe.throw("Not moved: PO %s has another live Subcontracting Order - cancel that one first." % (po.name,))
++		# the link first (ERPNext refuses to cancel / delete an SCO a work order names); nothing is committed until the
++		# SCO and the PO are gone, so a refusal on the way puts the link back with everything else
++		set_wo_sco(fw.name, None)
++		if s and s.docstatus == 1:
++			s.cancel()
++			said.append("Subcontracting Order %s cancelled" % (lk,))
++		elif s:
++			s.delete()
++			said.append("Subcontracting Order %s (draft) deleted" % (lk,))
++		else:
++			said.append("Subcontracting Order %s was already cancelled" % (dead,))
++			lk = dead
++		if po:
++			# reloaded first: on test, deleting the draft SCO already cancels its PO (8 Dec 2026)
++			po.reload()
++			if po.docstatus == 1:
++				po.cancel()
++				said.append("subcontract PO %s cancelled" % (po.name,))
++			elif po.docstatus == 0:
++				po.delete()
++				said.append("subcontract PO %s (draft) deleted" % (po.name,))
++			else:
++				said.append("subcontract PO %s cancelled (with its Subcontracting Order)" % (po.name,))
++		frappe.db.commit()
++		n = draft("assy", a["item"], a["bom"], q_assy, ws,
++				  {"source_warehouse": WH["assy"][0], "fg_warehouse": WH["assy"][1], "custom_parent_work_order": fw.name,
++				   "description": "MV assembly work order for %s (%s), %s line %s - moved in-house from %s" % (
++					   fw.name, fw.production_item, so.name, line.idx, lk)}, said)
++		frappe.db.commit()
++		return {"work_order": fw.name, "to": to, "assembly": n, "said": said}
++	# to outdoor
++	if lk:
++		frappe.throw("%s is already outdoors: Subcontracting Order %s." % (wo_name, lk))
++	sbx = sb_of(a["item"])
++	if not sbx or not sbx.service_item:
++		frappe.throw("Not moved: %s has no active Subcontracting BOM with a service item." % (a["item"],))
++	sup = frappe.form_dict.get("supplier") or kv_worker(kv) or job_worker(a["item"])[0]
++	if not sup:
++		frappe.throw("Not moved: no job worker for %g kV (Design Note Settings mv_route_kv)." % (kv,))
++	if wa:
++		w = frappe.get_doc("Work Order", wa.name)
++		if flt(w.material_transferred_for_manufacturing) > 0 or flt(w.produced_qty) > 0:
++			frappe.throw("Not moved: %s already has %g transferred and %g made. Return the material to the store first." % (
++				w.name, flt(w.material_transferred_for_manufacturing), flt(w.produced_qty)))
++		if w.docstatus == 1:
++			w.cancel()
++			said.append("assembly work order %s cancelled" % (w.name,))
++		else:
++			w.delete()
++			said.append("assembly work order %s (draft) deleted" % (w.name,))
++		frappe.db.commit()
++	rt = {"out": 1, "supplier": sup, "why": "moved outdoors", "service_item": sbx.service_item}
++	res = make_outdoor(line, a, q_assy, fw.name, said, rt)
++	return {"work_order": fw.name, "to": to, "assembly": res, "supplier": sup, "load": job_load(sup), "said": said}
++
++
++if action == "switch":
++	frappe.response["message"] = do_switch()
++
++for line in (so.items if action != "switch" else []):
+ 	fg = line.item_code
+ 	fg_bom = default_bom(fg)
+ 	if not fg_bom:
+@@ -483,22 +879,10 @@ for line in so.items:
+ 	qty = flt(line.stock_qty) or flt(line.qty)
+ 	ws = WS_MV_LT11 if model_kv(line.item_name or fg) <= 11 else WS_MV
+ 	sbx = sb_of(a["item"])
+-	rt = {"out": 0, "supplier": None, "why": "", "service_item": None, "cum": 0.0, "can_out": 1 if sbx else 0}
+-	if sbx and line.idx not in INHOUSE:
+-		jw = job_worker(a["item"])
+-		if jw[0] and sbx.service_item:
+-			rt.update({"out": 1, "supplier": jw[0], "why": jw[1], "service_item": sbx.service_item})
+-		else:
+-			rt["why"] = "in-house: %s" % (jw[1] if not jw[0] else "Subcontracting BOM %s has no service item" % (sbx.name,))
+-	elif sbx:
+-		rt["why"] = "in-house - ticked \"Assemble in-house\""
+-	else:
+-		rt["why"] = "in-house - %s has no active Subcontracting BOM" % (a["item"],)
+-	ROUTE[line.name] = rt
++	line_kv = model_kv(line.item_name or fg)
+ 	said = []
+ 	info = {"line": line.idx, "item": fg, "qty": qty, "fg_bom": fg_bom, "stages": [], "said": said,
+-			"route": ("Outdoor - job worker %s (%s)" % (rt["supplier"], rt["why"])) if rt["out"] else ("In-house" + ((" (" + rt["why"] + ")") if rt["why"] else "")),
+-			"outdoor": rt["out"], "can_outdoor": rt["can_out"]}
++			"route": "", "outdoor": 0, "can_outdoor": 1 if sbx else 0}
+ 
+ 	# ---- the FG work order(s) of this line
+ 	lock()
+@@ -518,16 +902,32 @@ for line in so.items:
+ 		LINES.append(info)
+ 		continue
+ 
++	routes = []
++	ORDER[line.name] = {"out": 0.0, "qty": qty * a["per"],
++						"lots": len(wfs) if wfs else len(make_lots(qty, lot_size(line_kv)))}
+ 	if wfs:
++		# the FG work orders already there are the lots (Sales Order Auto Production or an earlier run made them)
+ 		covered = 0.0
+ 		for w in wfs:
+ 			covered = covered + flt(w.qty)
+-			make_set(line, fg, fg_bom, a, coils, pr, ws, w, flt(w.qty), info, said)
++			rt = plan_lot(line, a, sbx, line_kv, flt(w.qty), w.name)
++			routes.append(lot_text(len(routes) + 1, flt(w.qty), rt) + " - " + w.name)
++			make_set(line, fg, fg_bom, a, coils, pr, ws, w, flt(w.qty), info, said, rt)
++			info["outdoor"] = info["outdoor"] or rt["out"]
+ 		if covered < qty:
+ 			said.append("the FG work orders %s cover %s of the line's %s - the rest has no FG work order yet" % (
+ 				", ".join([w.name for w in wfs]), covered, qty))
+ 	else:
+-		make_set(line, fg, fg_bom, a, coils, pr, ws, None, qty, info, said)
++		split = lot_size(line_kv)
++		for q in make_lots(qty, split):
++			rt = plan_lot(line, a, sbx, line_kv, q, None)
++			routes.append(lot_text(len(routes) + 1, q, rt))
++			make_set(line, fg, fg_bom, a, coils, pr, ws, None, q, info, said, rt)
++			info["outdoor"] = info["outdoor"] or rt["out"]
++		if len(routes) > 1:
++			said.insert(0, "%g made in %s lots of %g (%g kV)" % (qty, len(routes), split, line_kv))
++	ROUTE[line.name] = routes
++	info["route"] = " | ".join(routes)
+ 
+ 	# show the stages in the manufacturing order: Core, Coil, Assembly, Primary, FG (per FG work order as found)
+ 	order = {"Core": 1, "Coil": 2, "Assembly": 3, "Primary": 4, "FG": 5}
+@@ -539,4 +939,5 @@ for line in so.items:
+ 	info["stages"] = st_sorted
+ 	LINES.append(info)
+ 
+-frappe.response["message"] = {"sales_order": so.name, "lines": LINES, "made": action == "make"}
++if action != "switch":
++	frappe.response["message"] = {"sales_order": so.name, "lines": LINES, "made": action == "make"}

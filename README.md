@@ -1,4 +1,4 @@
-# MV-CT — MVCT BOM build changes of 4 and 5 Dec 2026 (ERPNext)
+# MV-CT — MVCT BOM build (4-5 Dec 2026) and MV work orders (5-8 Dec 2026) changes (ERPNext)
 
 Only what changed on 4 and 5 Dec 2026, as patches against the Server Scripts `mv_bom_build`
 (Design Note button "2. Create MV BOM") and `mv_item_spec` (Design Note After Save). The full scripts are not here.
@@ -41,3 +41,30 @@ New rule values (`sleeve_coil`, `cello_on_coils`, `primary_solder_kg`, `fg_qty_s
 `core_insulation_layers`) sit in the script's `R` table and can be overridden from Design Note Settings > `mv_bom_rules`.
 
 Known: RMIM-089 (pink tape) is kept in Nos with no Meter conversion, so its metres are booked 1 : 1 as Nos.
+
+## 5-8 Dec 2026 - MV work orders (`mv_work_orders`, Sales Order button "MV Work Orders")
+| File | Change | From -> to (sha1, first 8) |
+|---|---|---|
+| `2026-12-08/2026-12-08_mv_work_orders.patch` | 5 + 8 Dec, one patch | `589f07f8` (rev6.3, production since 2 Dec) -> `9a6a669d` |
+| `2026-12-08/wo_mv_assembly_switch.client_script.js` | 8 Dec, NEW Client Script | Work Order "Work Order - MV Assembly In-house / Outdoor" |
+
+Apply: `git apply 2026-12-08/2026-12-08_mv_work_orders.patch` on production's `589f07f8` copy gives `9a6a669d` exactly.
+
+| Site | mv_work_orders | Client Script |
+|---|---|---|
+| newtektest.flowbitai.com | `9a6a669d` | installed |
+| newtek.flowbitai.com (production) | `589f07f8` (rev6.3) | not installed |
+
+- **Lots** (as "Sales Order Auto Production" splits MV): 9 up to 11 kV, 6 above (`mv_split_kv`); one FG work order and its own
+  core / coil / primary / assembly set per lot; FG work orders already there are the lots.
+- **Routing by kV:** up to 11 kV RJ Enterprises (S0709), 22 / 33 kV Dreamtek Electrical (S0706) (`mv_route_kv`); a lot goes
+  in-house when the job worker's pending AS- assemblies + the lot pass its maximum (`mv_job_worker_max`, PLACEHOLDERS 200 / 120).
+- **Each order 70 / 30** (`mv_outdoor_share`): a line of 2+ lots sends a lot outdoors only while the line's outdoor quantity
+  stays within 70 % (whole lots: 20 at 11 kV = 9 out, 9 in, 2 out). A one-lot line follows this month's share of its kV group.
+- **The lot's Subcontracting Order on its FG work order** (`custom_subcontracting_order`, and `subcontracting_order` where the
+  site has it - production does not). A PO left a draft (no rate) gets its SCO on the next run, finished with the design's
+  assembly BOM, Sales Order, customer and warehouses (the Subcontracting BOM may still name an older BOM).
+- **Move one lot's assembly** (Assembly menu on the FG work order, action `switch`): in-house = SCO cancelled (draft
+  deleted) + its PO cancelled + WA- drafted; outdoors = WA- cancelled (draft deleted) + PO + SCO made and linked. The FG work
+  order, cores, coils and primary stay. Refused once parts went to the job worker or the WA- has material / output.
+  An SCO cancelled by hand shows as CHECK; Move in-house then cancels its open PO.
