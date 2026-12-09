@@ -1,4 +1,4 @@
-# MV-CT — MVCT BOM build (4-5 Dec 2026) and MV work orders (5-8 Dec 2026) changes (ERPNext)
+# MV-CT — MVCT BOM build (4-9 Dec 2026) and MV work orders (5-8 Dec 2026) changes (ERPNext)
 
 Only what changed on 4 and 5 Dec 2026, as patches against the Server Scripts `mv_bom_build`
 (Design Note button "2. Create MV BOM") and `mv_item_spec` (Design Note After Save). The full scripts are not here.
@@ -68,3 +68,39 @@ Apply: `git apply 2026-12-08/2026-12-08_mv_work_orders.patch` on production's `5
   deleted) + its PO cancelled + WA- drafted; outdoors = WA- cancelled (draft deleted) + PO + SCO made and linked. The FG work
   order, cores, coils and primary stay. Refused once parts went to the job worker or the WA- has material / output.
   An SCO cancelled by hand shows as CHECK; Move in-house then cancels its open PO.
+
+## 9 Dec 2026 - MV BOM build: 6.6 kV hardware, bought NANO core; MV design reader: block one row lower
+Case: Brite Engineering CPR-AGT-2026-00037, DN-AGT-2026-00014 (FG07350, NE6.6KVCTBC165H 200/1-1-1A 15-15VA CL0.2S/5P20/PS)
+and DN-AGT-2026-00015 (FG07347, 630/1-1-1A).
+
+| File | Change | From -> to (sha1, first 8, LF) |
+|---|---|---|
+| `2026-12-09/2026-12-09_mv_bom_build.patch` | Server Script `mv_bom_build` | `4e0c18ec` (test + production since 5 Dec 15:37) -> `b7cc93bb` |
+| `2026-12-09/2026-12-09_design_note_form_mv_reader.patch` | Client Script `Design Note - Form` (MV reader `dn_mvct_read`) | `f00ee5c7` (test before) -> `594d9169` |
+
+Apply: `git apply 2026-12-09/<patch>` on the "from" copy gives the "to" copy exactly.
+
+| Site | mv_bom_build | Design Note - Form (reader) |
+|---|---|---|
+| newtektest.flowbitai.com | `b7cc93bb` (9 Dec 12:10) | installed 9 Dec 10:35 |
+| newtek.flowbitai.com (production) | same three edits, anchored (9 Dec 11:16, 11:23, 12:12) | NOT installed - needs a System Manager (administrator package `production-2026-12-09-mv-shifted-block`) |
+
+### mv_bom_build
+- **6.6 kV hardware:** a 6.6 kV model with no hardware list of its own takes the 11 kV list of the same frame
+  (`NE6.6KV...` -> `NE11KV...`; NE6.6KVCTBC165H -> NE11KVCTBC165H). User: "same hardware".
+- **NANO core = bought:** a design core of material NANO that no Item has is no longer made from
+  "CRGO Lamination ... - NANO". It becomes a NEW bought core: Raw Material Item (Design Note Settings `nano_item_group`,
+  `hsn_nano` 85043100, `nano_item_tax_template` GST 18% - NE, `nano_item_category`), **no BOM, no laminations, no core
+  work order**; the coil BOM takes it as a plain row. The plan notes `NEW NANO CORE (bought)`.
+- **The bought core's Item code:** on production a Raw Material Item gets its code from the naming series (RM00...), not
+  its name - the coil row now takes the code the insert gave (or the existing Item of that exact name). Before this fix
+  Create stopped with "COIL 1 BOM: Rect Core (80x85)x(114x119)x30 (NANO) cannot be booked in Nos".
+
+### Design Note - Form, MV reader
+- **A core block one row lower:** on the workbook's Design Note tab the PS block had its ID1 / ID2 / OD1 ... headings on
+  the "CORE SIZE" row, the core sizes on "COIL SIZE" and the coil on "COIL SIZE ... ACTUAL", so the PS core was dropped
+  (2 of 3 cores read). Such a block is now read one row down, with a warning. A normal sheet reads as before.
+- Until production has it, pressing "1. Read Design File" there drops the PS core again; DN-AGT-2026-00014 / 00015 were
+  given their 3 cores from the fixed reader by hand (9 Dec 11:12 and again 12:07).
+
+Also seen: DN-AGT-2026-00015's workbook names the model NE11KVCTBC165H (MVCT!A2) for a 6.6 kV CT - corrected on the note.

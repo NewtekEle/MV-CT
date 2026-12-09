@@ -1,0 +1,71 @@
+diff --git a/mv_bom_build.server_script.py b/mv_bom_build.server_script.py
+index d03486b..4e5edd5 100644
+--- a/mv_bom_build.server_script.py
++++ b/mv_bom_build.server_script.py
+@@ -1046,6 +1046,13 @@ def new_core(c):
+ 		name = "Rect Core (%dx%d)x(%dx%d)x%d (%s)" % (rect[0], rect[1], rect[2], rect[3], h, grade)
+ 	if NEW_CORES.get(name):
+ 		return NEW_CORES[name]["code"]
++	# A NANO core is bought, never made (user, 9 Dec 2026, Brite DN-AGT-2026-00014 0.2S core): a Raw
++	# Material Item as the LT build makes its nano cores, no BOM, no laminations, no core work order.
++	if grade == "NANO":
++		code = "(new) " + name
++		NEW_CORES[name] = {"code": code, "name": name, "lines": [], "core_no": label, "bought": 1}
++		NOTES.append("NEW NANO CORE (bought): %s - no Item of this size; made as a Raw Material Item, no BOM - Auto MRP / the nano order buys it" % (name,))
++		return code
+ 	weight = flt(c.get("core_weight_kg"))
+ 	if weight <= 0:
+ 		MISSING.append("%s: no core weight on the design - the new core %s cannot be made (read the design file again)" % (label, name))
+@@ -1449,6 +1456,11 @@ if not own:
+ src_fg = None
+ template = False
+ tpl_rows = MODEL_TEMPLATES.get(("%s" % (design["model"] or "",)).upper().strip())
++# A 6.6 kV model with no list of its own takes the 11 kV list of the same frame (user, 9 Dec 2026,
++# "same hardware": NE6.6KVCTBC165H -> NE11KVCTBC165H, Brite DN-AGT-2026-00014).
++tpl_key = ("%s" % (design["model"] or "",)).upper().strip()
++if not tpl_rows and tpl_key.startswith("NE6.6KV"):
++	tpl_rows = MODEL_TEMPLATES.get("NE11KV" + tpl_key[len("NE6.6KV"):])
+ if own:
+ 	src_fg = own[0]
+ elif tpl_rows:
+@@ -1684,6 +1696,40 @@ if action == "build":
+ # ---- the new cores (user, 4 Dec 2026): Item + its own BOM, before the coils that take them
+ for nc in NEW_CORES:
+ 	ncd = NEW_CORES[nc]
++	if ncd.get("bought"):
++		# a bought (NANO) core: the Item only, Raw Material, no BOM (9 Dec 2026)
++		if action == "build":
++			# The Item's code comes from the site's naming series (Raw Material: RM00...), not its name
++			# (9 Dec 2026: the coil row named "Rect Core ... (NANO)" and the build refused its unit).
++			got = frappe.get_all("Item", filters={"item_name": ncd["name"], "disabled": 0}, pluck="name", limit_page_length=1)
++			if got:
++				ncd["item_code"] = got[0]
++			else:
++				ni = frappe.get_doc({"doctype": "Item", "item_code": ncd["name"], "item_name": ncd["name"], "description": ncd["name"],
++									 "item_group": s_dn("nano_item_group", "Raw Material"), "stock_uom": "Nos",
++									 "gst_hsn_code": s_dn("hsn_nano", "85043100"), "is_stock_item": 1, "include_item_in_manufacturing": 1,
++									 "taxes": [{"item_tax_template": s_dn("nano_item_tax_template", "GST 18% - NE")}]})
++				cat = s_dn("nano_item_category", "Raw Material")
++				if cat and frappe.db.exists("Item Category", cat) and frappe.get_meta("Item").has_field("custom_item_catagorys"):
++					ni.custom_item_catagorys = cat
++				ni.insert()
++				ncd["item_code"] = ni.name
++				LOG.append("NANO core Item created (bought, no BOM): %s %s (%s)" % (ni.name, ncd["name"], ncd["core_no"]))
++			for cl in COILS:
++				for l in cl["lines"]:
++					if l["item"] == ncd["code"]:
++						l["item"] = ncd["item_code"]
++						l["bom_no"] = None
++			for l in coil_lines:
++				if l["item"] == ncd["code"]:
++					l["item"] = ncd["item_code"]
++					l["bom_no"] = None
++			for cp in core_plan:
++				if cp["item"] == ncd["code"]:
++					cp["item"] = ncd["item_code"]
++		else:
++			LOG.append("NANO core %s will be created (%s) - bought, no BOM" % (ncd["name"], ncd["core_no"]))
++		continue
+ 	if action == "build":
+ 		if not frappe.db.exists("Item", ncd["name"]):
+ 			frappe.get_doc({"doctype": "Item", "item_code": ncd["name"], "item_name": ncd["name"], "description": ncd["name"],

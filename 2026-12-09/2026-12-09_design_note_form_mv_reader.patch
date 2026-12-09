@@ -1,0 +1,32 @@
+diff --git a/design_note_form.client_script.js b/design_note_form.client_script.js
+index cf583d0..c203731 100644
+--- a/design_note_form.client_script.js
++++ b/design_note_form.client_script.js
+@@ -1468,6 +1468,27 @@ function dn_mvct_read(wb, sheet) {
+ 		}
+ 		if (!a) continue;
+ 
++		// A block laid out one row lower (Brite DN-AGT-2026-00014, 9 Dec 2026: the PS block's
++		// "CORE SIZE" row holds the ID1 / ID2 / OD1 ... headings, its sizes sit on the "COIL SIZE"
++		// row and the coil's on "COIL SIZE ... ACTUAL"): read each row one label down.
++		if (/^core\s*size/.test(a) && section && !section.size && [2, 3, 4, 5, 6].every((c) => num(r, c) === null) && /^id/i.test(text(r, 2))) {
++			section.shifted = true;
++			continue;
++		}
++		if (/^coil\s*size/.test(a) && !/act|achul/.test(a) && section && section.shifted && !section.size) {
++			section.size = [2, 3, 4, 5, 6].map((c) => num(r, c));
++			section.core_weight_kg = num(r, 7);
++			const f = (at(r, 2) || {}).f || "";
++			const m = /^'?([^'!]+)'?!/.exec(f);
++			if (m && wb.Sheets[m[1]]) section.sheet_tab = m[1];
++			out.warn.push(__("{0}: its block on the Design Note tab sits one row lower than the others - read one row down.", [section.kind + (section.ct_class ? " " + section.ct_class : "")]));
++			continue;
++		}
++		if (/^coil\s*size/.test(a) && /act|achul/.test(a) && section && section.shifted && !section.coil) {
++			section.coil = [2, 3, 4, 5, 6].map((c) => num(r, c));
++			continue;
++		}
++
+ 		if (/^core\s*size/.test(a) && section) {
+ 			section.size = [2, 3, 4, 5, 6].map((c) => num(r, c));
+ 			section.core_weight_kg = num(r, 7);
