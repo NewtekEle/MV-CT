@@ -1,4 +1,4 @@
-# MV-CT — MVCT BOM build (4-9 Dec 2026) and MV work orders (5-8 Dec 2026) changes (ERPNext)
+# MV-CT — MVCT BOM build (4-14 Dec 2026) and MV work orders (5-8 Dec 2026) changes (ERPNext)
 
 Only what changed on 4 and 5 Dec 2026, as patches against the Server Scripts `mv_bom_build`
 (Design Note button "2. Create MV BOM") and `mv_item_spec` (Design Note After Save). The full scripts are not here.
@@ -104,3 +104,41 @@ Apply: `git apply 2026-12-09/<patch>` on the "from" copy gives the "to" copy exa
   given their 3 cores from the fixed reader by hand (9 Dec 11:12 and again 12:07).
 
 Also seen: DN-AGT-2026-00015's workbook names the model NE11KVCTBC165H (MVCT!A2) for a 6.6 kV CT - corrected on the note.
+
+## 14 Dec 2026 - quotation Items named without "CL"; an old coil's core of another size
+Cases: Bush CPR-AGT-2026-00294 (DN-AGT-2026-00306 FG08230, DN-AGT-2026-00604 FG08138) and Power Control
+CPR-AGT-2026-00366 (DN-AGT-2026-00522, F3CN225H-073 NE33KVCTB225H 100/5-5A 10-10VA CL0.5/5P10).
+
+| File | Change | From -> to (sha1, first 8, LF) |
+|---|---|---|
+| `2026-12-14/2026-12-14_mv_item_spec_class_without_cl.patch` | Server Script `mv_item_spec` | `1e9296f0` (since 5 Dec 15:37) -> `9453fcd2` |
+| `2026-12-14/2026-12-14_mv_bom_build_1_class_without_cl.patch` | Server Script `mv_bom_build` | `b7cc93bb` (9 Dec) -> `280873ba` |
+| `2026-12-14/2026-12-14_mv_bom_build_2_old_coil_core.patch` | Server Script `mv_bom_build`, after patch 1 | `280873ba` -> `b37e0c67` |
+
+Apply: `git apply` in that order on the "from" copy gives the "to" copy exactly (checked).
+
+| Site | mv_item_spec | mv_bom_build |
+|---|---|---|
+| newtektest.flowbitai.com | `9453fcd2` (14 Dec 09:26) | `b37e0c67` (14 Dec 12:24) |
+| newtek.flowbitai.com (production) | `9453fcd2` (14 Dec 09:52) | `b37e0c67` (14 Dec 12:26) |
+
+### A class written without "CL" (both scripts)
+- The quotation Items are named like `NE11KVCTA148HC 150-300/1-1A 10-10VA 0.5/5P10` - no `CL` before the class. The
+  name reader (`tokens` in `mv_item_spec`, `name_tokens` in `mv_bom_build`) took a class only from a `CL...` word, so such
+  an Item had no class, never "fitted" its design, never got its MV cores, and "2. Create MV BOM" stopped with
+  "... has no MVCT cores (section MVCT Design). Read the design file first".
+- Now a word with `/` whose every piece is a class (digit first, or PS / PX: `0.5/5P10`, `0.2S/5P20`, `1.0/PS`) is the
+  class too. `CL...` names read exactly as before; a PT ratio (`11KV/V3/110/V3`) is not taken as a class.
+- Tried on test with FG07180 (`... 0.5/5P10`): 2 MV cores + detail written, the build plan went through.
+
+### An old coil BOM's core of another size (`mv_bom_build`)
+- When the Item already had a coil BOM, its rows other than the design's cores, copper and wrapping were "kept" on coil 1.
+  An old core was recognised only by the design's exact size, so F3CN225H-073's old metering core
+  `Rect Core (110x110)x(164x164)x35 (HP90)` (BOM-CO3CN225H-073-003) went onto the new coil 1 beside the design's
+  `(110x110)x(166x166)x35 (HP90)` - two cores on the metering coil (BOM-CO3CN225H-073-1-001).
+- Now an old coil row that is a core (`Rect Core` / `Round Core` / `Core ...`) and not one of the design's cores is left
+  off, with the note "Old coil core ... is not a core of this design - left off the coil"; every core the design names is
+  on its coil (the single-coil path also adds a core found outside the old coil).
+- Tried on test with F3CN225H-073 and the same old coil BOM: coil 1 = the 166x166 HP90 core only.
+- Production data: BOM-CO3CN225H-073-1-002 (coil 1, one core) -> BOM-AS-F3CN225H-073-005 -> BOM-F3CN225H-073-007 (default,
+  on DN-AGT-2026-00522); -1-001, AS-004 and FG-006 set inactive. (The BOM Update Tool is not open to the technical login.)

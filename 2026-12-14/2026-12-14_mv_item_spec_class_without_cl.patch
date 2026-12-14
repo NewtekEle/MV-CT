@@ -1,0 +1,15 @@
+diff --git a/mv_item_spec.server_script.py b/mv_item_spec.server_script.py
+index e1ee75f..63239db 100644
+--- a/mv_item_spec.server_script.py
++++ b/mv_item_spec.server_script.py
+@@ -67,6 +67,10 @@ def tokens(name):
+ 			out["burden"] = x
+ 		elif u.startswith("CL") and "class" not in out:
+ 			out["class"] = x[2:]
++		# a class written without CL - "0.5/5P10", as the quotation Items name it (14 Dec 2026,
++		# FG08138 / FG08230): every piece a class (digit first, or PS / PX)
++		elif "/" in x and "class" not in out and not [p for p in u.split("/") if not p or not (p[0].isdigit() or p.startswith("PS") or p.startswith("PX"))]:
++			out["class"] = x
+ 	return out
+ 
+ 

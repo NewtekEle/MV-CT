@@ -1,0 +1,15 @@
+diff --git a/mv_bom_build.server_script.py b/mv_bom_build.server_script.py
+index 4e5edd5..787e69c 100644
+--- a/mv_bom_build.server_script.py
++++ b/mv_bom_build.server_script.py
+@@ -1371,6 +1371,10 @@ def name_tokens(name):
+ 			out["burden"] = u
+ 		elif u.startswith("CL") and "class" not in out:
+ 			out["class"] = u[2:]
++		# a class written without CL - "0.5/5P10", as the quotation Items name it (14 Dec 2026,
++		# FG08138 / FG08230): every piece a class (digit first, or PS / PX)
++		elif "/" in x and "class" not in out and not [p for p in u.split("/") if not p or not (p[0].isdigit() or p.startswith("PS") or p.startswith("PX"))]:
++			out["class"] = u
+ 	return out
+ 
+ 

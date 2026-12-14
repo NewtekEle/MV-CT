@@ -1,0 +1,32 @@
+diff --git a/mv_bom_build.server_script.py b/mv_bom_build.server_script.py
+index 787e69c..04be371 100644
+--- a/mv_bom_build.server_script.py
++++ b/mv_bom_build.server_script.py
+@@ -1562,6 +1562,27 @@ for c in cores:
+ for wi in wires:
+ 	coil_lines.append({"item": wi, "qty": round(wires[wi], 3), "uom": "Kg", "why": "design copper weight", "bom_no": None, "core": 0})
+ 
++# An older coil BOM's core of ANOTHER size is not a core of this design (user, 14 Dec 2026, DN-AGT-2026-00522:
++# the Item's old coil had the 164x164 HP90 core, the design the 166x166 HP90 - the old core went onto coil 1
++# as a "kept" row, beside the new one). Old core rows the design does not name are left off; every core the
++# design names is on the coil (the single-coil path did not add a core found outside the old coil).
++if old_coil:
++	plan_items = {}
++	for cp in core_plan:
++		if cp["item"]:
++			plan_items[cp["item"]] = 1
++	keep_lines = []
++	for l in coil_lines:
++		lnm = ("%s" % (frappe.db.get_value("Item", l["item"], "item_name") or l["item"] or "",)).lower().strip()
++		if (lnm.startswith("rect core") or lnm.startswith("round core") or lnm.startswith("core ")) and not plan_items.get(l["item"]):
++			NOTES.append("Old coil core %s is not a core of this design - left off the coil" % (l["item"],))
++			continue
++		keep_lines.append(l)
++	coil_lines = keep_lines
++	for cp in core_plan:
++		if cp["item"] and not [l for l in coil_lines if l["item"] == cp["item"]]:
++			coil_lines.append({"item": cp["item"], "qty": 1, "uom": "Nos", "why": cp["no"], "bom_no": None, "core": 1})
++
+ # The MV wrapping goes on the COIL BOM (user, 24 Nov 2026). No MV core BOM is made: every core row
+ # below is Do Not Explode, so a BOM of the core's own would never be exploded here and its cotton /
+ # polyester would never be issued or costed. The core's own default (LV) BOM is left exactly as it is.
