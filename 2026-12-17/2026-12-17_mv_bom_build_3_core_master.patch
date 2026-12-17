@@ -1,0 +1,23 @@
+diff --git a/mv_bom_build.server_script.py b/mv_bom_build.server_script.py
+index 1cd2bad..868b88e 100644
+--- a/mv_bom_build.server_script.py
++++ b/mv_bom_build.server_script.py
+@@ -893,9 +893,16 @@ def core_spec_figures(name, weight):
+ 	strip = grade_map("core_card_strip_grades", "M4: 0.27, MOH: 0.23, HPDR: 0.23, HP90: 0.23").get(grade, flt(s_dn("core_card_strip_mm", 0.23)))
+ 	stacking = flt(s_dn("core_card_stacking", 0.95))
+ 	volts = 4.44 * flt(s_dn("core_card_hz", 50)) * flt(s_dn("core_card_flux_t", 1.5)) * (stack * h * stacking * 1e-6) * flt(s_dn("core_card_turns", 10))
+-	return {"custom_stack": "%g" % (stack,), "custom_grade": grade, "custom_core_size": size, "custom_wt": "%.3f" % (flt(weight),),
++	# An MV core is a core like an LT one (user, 17 Dec 2026): category "Core" and its height too, so it sits in the
++	# core specification master with the LT cores and the form shows its specification.
++	fig = {}
++	if frappe.db.exists("Item Category", "Core"):
++		fig["custom_item_catagorys"] = "Core"
++	fig["custom_height"] = "%g" % (h,)
++	fig.update({"custom_stack": "%g" % (stack,), "custom_grade": grade, "custom_core_size": size, "custom_wt": "%.3f" % (flt(weight),),
+ 			"custom_strip_size": "%g" % (strip,), "custom_strip_turns": "%.0f" % (stack * stacking / strip,) if strip else "",
+-			"custom_voltage": "%.3f" % (volts,), "custom_leakage_current": "%.3f" % (per * path,)}
++			"custom_voltage": "%.3f" % (volts,), "custom_leakage_current": "%.3f" % (per * path,)})
++	return fig
+ 
+ 
+ def fill_core_spec(code, weight):

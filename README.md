@@ -164,14 +164,15 @@ and coil - and the Subcontracting BOM links the assembly Item with the service I
 |---|---|---|
 | `2026-12-17/2026-12-17_mv_bom_build_1_multi_ratio_va.patch` | Server Script `mv_bom_build` (made in another session) | `36904ca4` -> `d0a83f8c` |
 | `2026-12-17/2026-12-17_mv_bom_build_2_core_spec.patch` | Server Script `mv_bom_build` | `d0a83f8c` -> `633b7449` |
+| `2026-12-17/2026-12-17_mv_bom_build_3_core_master.patch` | Server Script `mv_bom_build`, after patch 2 | `633b7449` -> `e3a1605b` |
 | `2026-12-17/2026-12-17_core_job_card_mv_title.md` | Print Format `Core Job Card`, one line | anchored edit |
 
-Apply: `git apply` the 16 Dec patch, then the two 17 Dec patches in order, on `b37e0c67` - gives `633b7449` exactly (checked).
+Apply: `git apply` the 16 Dec patch, then the three 17 Dec patches in order, on `b37e0c67` - gives `e3a1605b` exactly (checked).
 
 | Site | mv_bom_build | Core Job Card "MV CORE" title |
 |---|---|---|
-| newtektest.flowbitai.com | `633b7449` (17 Dec 14:43) | installed 17 Dec |
-| newtek.flowbitai.com (production) | `633b7449` (17 Dec) | NOT installed - Print Format needs an Administrator / System Manager (steps in the .md) |
+| newtektest.flowbitai.com | `e3a1605b` (17 Dec) | installed 17 Dec |
+| newtek.flowbitai.com (production) | `e3a1605b` (17 Dec) | NOT installed - Print Format needs an Administrator / System Manager (steps in the .md) |
 
 ### Multi-ratio VA (patch 1)
 - A multi-ratio Item (`50-100/5-5A 15-15VA`) states its VA at the largest ratio, the workbook at the smallest tap: the design
@@ -200,3 +201,13 @@ Apply: `git apply` the 16 Dec patch, then the two 17 Dec patches in order, on `b
   (SCO -> RM), FG (RM -> Finished Goods).
 - Not in this repo (the repo is public): the 17 Dec lists that name customers, customer POs and stock entries - outdoor
   assembly list, store shortage list, job card status (English + Marathi). They are kept locally.
+
+### MV cores in the core specification master, like LT cores (patch 3)
+- User: MV cores are the same as LT cores - make the master that way. Of the 43 MV core Items on production (cores of WS-
+  work orders whose FG work order is on an MV workstation) 20 had no category `Core` (so not in the core master, and the
+  Item form hid their leakage / strip / turns / size / grade), 25 had no Height, 2 had no specification at all.
+- `core_spec_figures` now also gives `custom_item_catagorys` = `Core` (when that Item Category exists) and `custom_height`;
+  `fill_core_spec` still writes blank fields only. Checked on test: DN-AGT-2026-00307's core got category Core + height 95.
+- Production data 17 Dec: all 25 Items filled (blank fields only); Rect Core (100x100)x(156x156)x35 (HP90) first needed
+  a taxes row (production makes it mandatory) - given `Non-GST - NE`, as its sibling core and `sfg_tax`.
+- Values the designers typed are kept: the LT master itself is mixed (M4 strip 0.23 on 620 cores, 0.27 on 599).
