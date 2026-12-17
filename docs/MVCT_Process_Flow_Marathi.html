@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="mr">
+<head>
+<meta charset="utf-8">
+<title>MVCT उत्पादन प्रक्रिया - MVCT Production Process Flow</title>
+<style>
+  @page { size: A4; margin: 12mm 11mm 12mm 11mm; }
+  body { font-family: "Nirmala UI", "Mangal", "Segoe UI", sans-serif; font-size: 10.5pt; color: #1d1d1d; line-height: 1.45; }
+  h1 { font-size: 17pt; margin: 0 0 2px 0; color: #0b3d6e; }
+  .sub { color: #555; font-size: 9.5pt; margin-bottom: 8px; }
+  h2 { font-size: 12.5pt; color: #fff; background: #0b3d6e; padding: 4px 8px; margin: 14px 0 6px 0; border-radius: 3px; }
+  table { border-collapse: collapse; width: 100%; margin: 4px 0 6px 0; }
+  th, td { border: 1px solid #9aa7b4; padding: 4px 6px; vertical-align: top; font-size: 9.6pt; }
+  th { background: #e4ecf4; text-align: left; }
+  .en { color: #5a6570; font-size: 8.6pt; display: block; }
+  .flow { display: flex; flex-direction: column; align-items: center; gap: 0; margin: 6px 0; }
+  .row { display: flex; gap: 14px; justify-content: center; }
+  .box { border: 2px solid #0b3d6e; border-radius: 6px; padding: 5px 10px; text-align: center; min-width: 190px; background: #f4f8fc; font-size: 9.6pt; }
+  .box b { font-size: 10.5pt; }
+  .box.so { background: #fff7e0; border-color: #b07d00; }
+  .box.fg { background: #e8f6ea; border-color: #2c7a3a; }
+  .box.out { background: #fdeeee; border-color: #a33; }
+  .arrow { font-size: 15pt; color: #0b3d6e; line-height: 1.1; }
+  .wh { color: #6b3d00; font-size: 8.8pt; }
+  ol li { margin-bottom: 4px; }
+  .note { border-left: 4px solid #b07d00; background: #fffaf0; padding: 5px 9px; margin: 5px 0; }
+  .pb { page-break-before: always; }
+  .foot { color: #777; font-size: 8pt; margin-top: 10px; border-top: 1px solid #ccc; padding-top: 4px; }
+</style>
+</head>
+<body>
+
+<h1>MVCT उत्पादन प्रक्रिया - कोणते कार्ड आधी, कोणत्या वेअरहाऊसमधून</h1>
+<div class="sub">MVCT Production Process Flow - card order and warehouses &nbsp;|&nbsp; Newtek Electricals &nbsp;|&nbsp; 16 डिसेंबर 2026</div>
+
+<h2>1. कार्डांचा क्रम (Order of the cards)</h2>
+<div class="flow">
+  <div class="box so"><b>सेल्स ऑर्डर (Submitted)</b><br>Create ▸ MVCT Work Orders दाबा</div>
+  <div class="arrow">▼</div>
+  <div class="row">
+    <div class="box"><b>1. कोअर (WS-)</b><br>Core Job Card<br><span class="wh">Core Warehouse → MV Warehouse</span></div>
+    <div class="box"><b>2b. प्रायमरी (WP-)</b><br>MV SFG Job Card<br><span class="wh">RM Warehouse → MV Warehouse</span></div>
+  </div>
+  <div class="row"><div class="arrow" style="min-width:190px;text-align:center">▼</div><div class="arrow" style="min-width:190px;text-align:center">│</div></div>
+  <div class="row">
+    <div class="box"><b>2a. कॉईल (WC-)</b><br>MV Coil Job Card (प्रत्येक कोअरसाठी एक पान)<br><span class="wh">Winding + MV Warehouse → RM Warehouse</span></div>
+    <div class="box" style="visibility:hidden">.</div>
+  </div>
+  <div class="arrow">▼ <span style="font-size:9pt">(कॉईल + प्रायमरी पूर्ण झाल्यावर)</span> ▼</div>
+  <div class="row">
+    <div class="box"><b>3. असेंब्ली - इन-हाऊस (WA-)</b><br>MV SFG Job Card<br><span class="wh">RM (कॉईल) + MV (प्रायमरी, हार्डवेअर) → RM Warehouse</span></div>
+    <div class="box out"><b>3. असेंब्ली - आउटडोअर (SCO)</b><br>Subcontract PO + SCO (जॉब कार्ड नाही)<br>RJ (≤11 kV) / Dreamtek (22/33 kV)<br><span class="wh">माल जॉब वर्करकडे → परत RM Warehouse</span></div>
+  </div>
+  <div class="arrow">▼</div>
+  <div class="box fg"><b>4. फिनिश्ड गुड्स (WF-)</b><br>MVCT Work Order प्रिंट → कास्टिंग → टेस्टिंग<br><span class="wh">RM Warehouse → Finished Goods</span></div>
+  <div class="arrow">▼</div>
+  <div class="box so"><b>डिस्पॅच</b> - Delivery Note (Finished Goods मधून)</div>
+</div>
+
+<h2>2. कोणते कार्ड कशाची वाट पाहते (System enforced order)</h2>
+<p>मागचा टप्पा <b>Completed</b> होईपर्यंत पुढचा टप्पा <b>Start</b> (Material Transfer) किंवा <b>Finish</b> (Manufacture) करता येत नाही. सिस्टम स्वतः थांबवते.
+<span class="en">A stage cannot Start or Finish until the stage that makes its material is Completed.</span></p>
+<table>
+  <tr><th style="width:35%">कार्ड (Card)</th><th>कशाची वाट पाहते (Waits for)</th></tr>
+  <tr><td>कोअर (WS-)</td><td>कशाचीही नाही - <b>सर्वात आधी सुरू</b> <span class="en">nothing - starts first</span></td></tr>
+  <tr><td>प्रायमरी (WP-)</td><td>कशाचीही नाही - कोअर / कॉईलसोबतच चालू शकते <span class="en">nothing - runs alongside core and coil</span></td></tr>
+  <tr><td>कॉईल (WC-)</td><td>स्वतःचे कोअर वर्क ऑर्डर पूर्ण <span class="en">its own core work orders</span></td></tr>
+  <tr><td>असेंब्ली (WA-)</td><td>कॉईल आणि प्रायमरी पूर्ण <span class="en">the coil(s) and the primary</span></td></tr>
+  <tr><td>FG (WF-)</td><td>असेंब्ली आणि बाकी सर्व child वर्क ऑर्डर पूर्ण <span class="en">the assembly and every child work order</span></td></tr>
+</table>
+
+<h2>3. प्रत्येक टप्प्याचे वेअरहाऊस (Warehouses per stage)</h2>
+<table>
+  <tr><th>#</th><th>टप्पा (Stage)</th><th>प्रिंट करायचे कार्ड</th><th>माल कुठून घ्यायचा (Source)</th><th>तयार माल कुठे जातो (Target)</th></tr>
+  <tr><td>1</td><td><b>कोअर</b> (WS-)</td><td>Core Job Card</td><td>CRGO / इन्सुलेशन: <b>Core Warehouse</b></td><td><b>MV Warehouse</b></td></tr>
+  <tr><td>2a</td><td><b>कॉईल</b> (WC-)</td><td>MV Coil Job Card</td><td>कॉपर / टेप: <b>Winding Warehouse</b><br>कोअर: <b>MV Warehouse</b></td><td><b>RM Warehouse</b></td></tr>
+  <tr><td>2b</td><td><b>प्रायमरी</b> (WP-)</td><td>MV SFG Job Card</td><td>कॉपर स्ट्रिप / वायर, टर्मिनल: <b>RM Warehouse</b></td><td><b>MV Warehouse</b></td></tr>
+  <tr><td>3</td><td><b>असेंब्ली - इन-हाऊस</b> (WA-)</td><td>MV SFG Job Card</td><td>कॉईल: <b>RM Warehouse</b><br>प्रायमरी + हार्डवेअर: <b>MV Warehouse</b></td><td><b>RM Warehouse</b></td></tr>
+  <tr><td>3</td><td><b>असेंब्ली - आउटडोअर</b> (SCO)</td><td>Subcontract PO / SCO<br>(जॉब कार्ड नाही)</td><td>जॉब वर्करच्या वेअरहाऊसला पाठवणे: कॉईल <b>RM</b> मधून, प्रायमरी + हार्डवेअर <b>MV</b> मधून</td><td>Subcontracting Receipt ने परत <b>RM Warehouse</b></td></tr>
+  <tr><td>4</td><td><b>FG</b> (WF-)</td><td>MVCT Work Order</td><td>असेंब्ली + FG हार्डवेअर + रेझिन: <b>RM Warehouse</b></td><td><b>Finished Goods</b> (ऑर्डरसाठी)<br>स्टॉकसाठी: <b>Finished Goods - Free Stock</b></td></tr>
+</table>
+<p>सर्व MV टप्प्यांचे Work-in-Progress वेअरहाऊस: <b>MV Warehouse</b>. <span class="en">WIP warehouse for all MV stages: MV Warehouse.</span></p>
+
+<h2>4. स्टोअर / शॉप फ्लोअरने काय करायचे - टप्प्याटप्प्याने</h2>
+<ol>
+  <li><b>प्लॅनिंग:</b> Submit झालेल्या सेल्स ऑर्डरवर <b>Create ▸ MVCT Work Orders</b> दाबा. Preview तपासा, मग Create. वर्क ऑर्डर Draft मध्ये येतात - ते Submit करा.
+    <span class="en">On the submitted SO press Create ▸ MVCT Work Orders, check the preview, Create, then submit the drafts.</span></li>
+  <li><b>कोअर शॉप:</b> <b>Core Job Card</b> प्रिंट करा → Start (CRGO Core Warehouse मधून) → कोअर बनवा → Finish (कोअर MV Warehouse मध्ये).
+    <span class="en">Print Core Job Card, Start, wind the core, Finish into MV Warehouse.</span></li>
+  <li><b>स्टोअर:</b> कोअर <b>MV Warehouse</b> मधून वाइंडिंग लाईनला पाठवा (कॉईल कोअर MV Warehouse मधूनच घेते).
+    <span class="en">Store sends the cores from MV Warehouse to the winding line.</span></li>
+  <li><b>वाइंडिंग:</b> <b>MV Coil Job Card</b> प्रिंट करा (प्रत्येक कोअरसाठी एक पान) → Start (कॉपर Winding Warehouse मधून) → वाइंडिंग → Finish (कॉईल RM Warehouse मध्ये).
+    <span class="en">Print MV Coil Job Card, Start, wind, Finish into RM Warehouse.</span></li>
+  <li><b>प्रायमरी</b> (2 ते 4 सोबतच): <b>MV SFG Job Card</b> प्रिंट करा → Start (स्ट्रिप RM Warehouse मधून) → Finish (प्रायमरी MV Warehouse मध्ये).
+    <span class="en">Alongside steps 2-4: print MV SFG Job Card, Start, Finish into MV Warehouse.</span></li>
+  <li><b>असेंब्ली</b> - दोनपैकी एक मार्ग:
+    <ul>
+      <li><b>इन-हाऊस:</b> WA- साठी <b>MV SFG Job Card</b> प्रिंट करा → Start (कॉईल RM मधून, प्रायमरी + हार्डवेअर MV मधून) → Finish (असेंब्ली RM Warehouse मध्ये).</li>
+      <li><b>आउटडोअर:</b> पर्चेसने Subcontract PO Submit करणे → स्टोअरने <b>SCO</b> विरुद्ध कॉईल, प्रायमरी आणि हार्डवेअर जॉब वर्करच्या वेअरहाऊसला पाठवणे → असेंब्ली परत आल्यावर <b>Subcontracting Receipt</b> करून RM Warehouse मध्ये घेणे.</li>
+    </ul>
+    <span class="en">In-house: WA- with MV SFG Job Card. Outdoor: PO submitted, material sent against the SCO, Subcontracting Receipt into RM.</span></li>
+  <li><b>FG:</b> <b>MVCT Work Order</b> प्रिंट करा → Start (असेंब्ली + रेझिन + FG हार्डवेअर RM Warehouse मधून) → कास्टिंग, क्युअरिंग, टेस्टिंग → Finish (FG Finished Goods मध्ये).
+    <span class="en">Print MVCT Work Order, Start, cast, cure, test, Finish into Finished Goods.</span></li>
+  <li><b>डिस्पॅच:</b> Finished Goods मधून सेल्स ऑर्डरविरुद्ध <b>Delivery Note</b>.
+    <span class="en">Delivery Note against the SO from Finished Goods.</span></li>
+</ol>
+
+<h2>5. लक्षात ठेवा (Points to watch)</h2>
+<div class="note"><b>दोन ठिकाणी स्टॉक हलवावा लागतो.</b> कोअर MV Warehouse मध्ये येतो आणि कॉईल तिथूनच घेते. कॉईल आणि असेंब्ली RM Warehouse मध्ये येतात आणि पुढचा टप्पा RM मधून घेतो. माल प्रत्यक्षात दुसरीकडे असेल तर आधी स्टोअरने <b>Material Transfer</b> करावा, नाहीतर स्टॉक नसल्यामुळे Start होणार नाही.
+<span class="en">Where a part physically sits elsewhere, the store must do a Material Transfer first, or Start fails for missing stock.</span></div>
+<div class="note"><b>आउटडोअर असेंब्लीला जॉब कार्ड नसते.</b> SCO हेच त्याचे कार्ड आहे. कोअर, कॉईल आणि प्रायमरी इन-हाऊसच बनतात आणि त्यांची कार्डे असतात. असेंब्लीसाठी WA- आणि SCO दोन्ही केले तर एकच असेंब्ली दोनदा बुक होईल.
+<span class="en">Outdoor assembly has no job card; the SCO is its card. Booking both would book the same assembly twice.</span></div>
+<div class="note"><b>प्रॉडक्शन साईटवर आज:</b> असेंब्ली ऑर्डर लाईननुसार ठरते - AS- आयटमला Subcontracting BOM असेल तर आउटडोअर, नाहीतर इन-हाऊस (डायलॉगमध्ये in-house टिक केल्यास इन-हाऊस). 70/30 लॉट आणि "Assembly in-house / outdoor" बटण फक्त टेस्ट साईटवर आहेत.
+<span class="en">On production today the assembly is decided per order line; 70/30 lots and the Assembly button are on test only.</span></div>
+
+<div class="foot">स्रोत: ERP मधील MV Work Orders स्क्रिप्ट, "MV Work Order - Stage Order" नियम आणि BOM - MV PROCESS TREE DIAGRAM (27 नोव्हेंबर 2026). Source: the ERP's MV work-order rules as set up today.</div>
+</body>
+</html>

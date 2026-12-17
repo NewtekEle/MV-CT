@@ -193,3 +193,10 @@ Apply: `git apply` the 16 Dec patch, then the two 17 Dec patches in order, on `b
 ### Core Job Card title
 - An MV core (its FG work order on workstation MVCT / MVCT 11KV / MVPT / MVPT 11KV) prints `CORE JOB CARD - MV CORE`;
   every other core keeps `CORE JOB CARD`. Checked on test: WS-06819 (MV) and WS-06954 (LT).
+
+## Process flow document (16 Dec 2026)
+- `docs/MVCT_Process_Flow_Marathi.pdf` (+ its `.html` source): the MVCT card order and warehouses, Marathi + English, for the
+  shop floor - Core (Core WH -> MV), Coil (MV / Winding -> RM), Primary (RM -> MV), Assembly in-house (MV -> RM) or outdoor
+  (SCO -> RM), FG (RM -> Finished Goods).
+- Not in this repo (the repo is public): the 17 Dec lists that name customers, customer POs and stock entries - outdoor
+  assembly list, store shortage list, job card status (English + Marathi). They are kept locally.
