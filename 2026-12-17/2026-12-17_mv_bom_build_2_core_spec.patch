@@ -1,0 +1,118 @@
+diff --git a/mv_bom_build.server_script.py b/mv_bom_build.server_script.py
+index c3b9088..1cd2bad 100644
+--- a/mv_bom_build.server_script.py
++++ b/mv_bom_build.server_script.py
+@@ -849,6 +849,72 @@ def s_dn(field, fallback):
+ 	return v
+ 
+ 
++# The Core Job Card prints the core Item's own specification (stack, strip turns, weight, leakage, voltage, core size,
++# grade, strip size). A core this build makes had none (user, 17 Dec 2026: "why core specification are blank on job
++# card" - WS-06782 Core 76x106x25 (MOH) and 17 more since 4 Dec). Worked out as the NSD button's core_card does for an
++# LT core: strip turns = stack x stacking / strip; voltage = 4.44 x Hz x T x (stack x height x stacking) x test turns;
++# leakage = the grade's figure per mm x mean path; strip by grade - every value from Design Note Settings. Only blank
++# fields are written: a figure someone typed on the Item is kept.
++def grade_map(field, fallback):
++	out = {}
++	for part in ("%s" % (s_dn(field, fallback),)).split(","):
++		if ":" in part:
++			out[part.split(":")[0].strip().upper()] = flt(part.split(":")[1].strip())
++	return out
++
++
++def core_spec_figures(name, weight):
++	text = ("%s" % (name or "",)).strip()
++	grade = ""
++	if text.endswith(")"):
++		grade = text[text.rfind("(") + 1:len(text) - 1].strip().upper()
++	body = text[text.upper().find("CORE") + 4:]
++	if grade:
++		body = body[:body.rfind("(")]
++	f = []
++	for p in body.replace("(", " ").replace(")", " ").lower().replace("x", " ").split():
++		if num(p):
++			f.append(num(p))
++	if len(f) >= 5:
++		stack = (f[2] - f[0]) / 2.0
++		h = f[4]
++		path = 2 * (f[0] + f[1]) + PI * (f[2] - f[0]) / 2.0
++		size = "".join(body.split())
++		per = flt(s_dn("core_card_leak_rect", 0.0032))
++	elif len(f) == 3:
++		stack = (f[1] - f[0]) / 2.0
++		h = f[2]
++		path = PI * (f[0] + (f[1] - f[0]) / 2.0)
++		size = "%gx%gx%g" % (f[0], f[1], f[2])
++		per = flt(s_dn("core_card_leak_ring", 0.0026))
++	else:
++		return None
++	per = grade_map("core_card_leak_grades", "M4: 0.0032, MOH: 0.0026, HPDR: 0.0022, HP90: 0.0022, ZDKH: 0.0022, ZDMH: 0.0022").get(grade, per)
++	strip = grade_map("core_card_strip_grades", "M4: 0.27, MOH: 0.23, HPDR: 0.23, HP90: 0.23").get(grade, flt(s_dn("core_card_strip_mm", 0.23)))
++	stacking = flt(s_dn("core_card_stacking", 0.95))
++	volts = 4.44 * flt(s_dn("core_card_hz", 50)) * flt(s_dn("core_card_flux_t", 1.5)) * (stack * h * stacking * 1e-6) * flt(s_dn("core_card_turns", 10))
++	return {"custom_stack": "%g" % (stack,), "custom_grade": grade, "custom_core_size": size, "custom_wt": "%.3f" % (flt(weight),),
++			"custom_strip_size": "%g" % (strip,), "custom_strip_turns": "%.0f" % (stack * stacking / strip,) if strip else "",
++			"custom_voltage": "%.3f" % (volts,), "custom_leakage_current": "%.3f" % (per * path,)}
++
++
++def fill_core_spec(code, weight):
++	"""Writes the core's job card figures on its Item, blank fields only; [field, ...] written."""
++	fig = core_spec_figures(frappe.db.get_value("Item", code, "item_name") or code, weight)
++	if not fig:
++		return []
++	meta = frappe.get_meta("Item")
++	have = frappe.db.get_value("Item", code, [k for k in fig if meta.has_field(k)], as_dict=True) or {}
++	blank = {}
++	for k in fig:
++		if meta.has_field(k) and ("%s" % (have.get(k) or "",)).strip() in ("", "0") and fig[k] not in ("", None):
++			blank[k] = fig[k]
++	written = list(blank.keys())
++	if blank:
++		frappe.db.set_value("Item", code, blank)
++	return written
++
++
+ def class_key(value):
+ 	"""One class however it is written: 'CL 0.5' -> '0.5', '1.0' -> '1', 'CL0.2S' -> '0.2S', '5P10' as it is (dn_build)."""
+ 	t = ("%s" % (value or "",)).upper().replace("CLASS", "").replace("CL", "")
+@@ -1786,6 +1852,14 @@ for nc in NEW_CORES:
+ 							"is_stock_item": 1, "include_item_in_manufacturing": 1,
+ 							"taxes": [{"item_tax_template": R["sfg_tax"]}]}).insert()
+ 			LOG.append("Core Item created: %s (%s)" % (ncd["name"], ncd["core_no"]))
++		# its Core Job Card figures (17 Dec 2026), the laminations' weight as the core's
++		nc_wt = 0.0
++		for l in ncd["lines"]:
++			if ("%s" % (l.get("uom") or "",)).lower() == "kg" and ("%s" % (l.get("why") or "",)).upper().startswith("CRGO LAMINATION"):
++				nc_wt = nc_wt + flt(l.get("qty"))
++		nc_set = fill_core_spec(ncd["name"], nc_wt)
++		if nc_set:
++			LOG.append("Core job card figures written on %s: %s" % (ncd["name"], ", ".join(nc_set)))
+ 		nb = bom_for(ncd["name"], ncd["lines"], 1, "CORE")
+ 		for cl in COILS:
+ 			for l in cl["lines"]:
+@@ -1803,6 +1877,25 @@ for nc in NEW_CORES:
+ 		bom_for(ncd["code"], ncd["lines"], 1, "CORE")
+ 		LOG.append("Core %s will be created (%s) with its own BOM" % (ncd["name"], ncd["core_no"]))
+ 
++# ---- an existing core Item with a blank Core Job Card specification (17 Dec 2026): its figures, blank fields only
++for cp in core_plan:
++	cpi = "%s" % (cp.get("item") or "",)
++	if not cpi or cpi.startswith("(new)") or not frappe.db.exists("Item", cpi):
++		continue
++	cp_bom = frappe.db.get_value("Item", cpi, "default_bom")
++	if not cp_bom:
++		continue
++	cp_wt = 0.0
++	for r in frappe.get_all("BOM Item", filters={"parent": cp_bom, "parenttype": "BOM"}, fields=["item_name", "qty", "uom"]):
++		if ("%s" % (r.item_name or "",)).upper().startswith("CRGO LAMINATION") and ("%s" % (r.uom or "",)).lower() == "kg":
++			cp_wt = cp_wt + flt(r.qty)
++	if action == "build":
++		cp_set = fill_core_spec(cpi, cp_wt)
++		if cp_set:
++			LOG.append("Core job card figures written on %s: %s" % (cpi, ", ".join(cp_set)))
++	elif core_spec_figures(frappe.db.get_value("Item", cpi, "item_name") or cpi, cp_wt) and not frappe.db.get_value("Item", cpi, "custom_stack"):
++		LOG.append("Core job card figures will be written on %s (its specification is blank)" % (cpi,))
++
+ # ---- existing cores whose BOM lacks the core cap / insulation (user, 5 Dec 2026)
+ for cbk in CORE_BOMS:
+ 	cbd = CORE_BOMS[cbk]

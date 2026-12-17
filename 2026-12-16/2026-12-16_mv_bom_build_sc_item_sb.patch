@@ -1,0 +1,93 @@
+diff --git a/mv_bom_build.server_script.py b/mv_bom_build.server_script.py
+index 04be371..5b523a5 100644
+--- a/mv_bom_build.server_script.py
++++ b/mv_bom_build.server_script.py
+@@ -139,6 +139,13 @@ R = {
+ 	"core_bom_cap_insulation": 1, "core_insulation_layers": 1,
+ 	"copper_density_kg_mm3": 0.00000889,
+ 	"coil_item_group": "SFG", "coil_hsn": "85043300", "sfg_tax": "Non-GST - NE",
++	# OUTDOOR ASSEMBLY SET-UP (user, 16 Dec 2026): "an MVCT needs 4 Items - the FG, the assembly, the SERVICE Item and the
++	# coil; the Subcontracting BOM links the assembly Item and, below, the service Item". When the AS- Item has no active
++	# Subcontracting BOM the build makes one: the service Item SC-<FG> (as the design team's own, e.g. SC-FG07222:
++	# "<FG name>-SC", Services, not a stock Item, GST 18 %, Purchase - Jobwork) when it is not there, and the Subcontracting
++	# BOM AS- (its new ASSY BOM) x 1 -> SC- x 1. 0 = leave both to the design team, as before.
++	"sc_make": 1, "sc_item_group": "Services", "sc_hsn": "85043300", "sc_tax": "GST 18% - NE",
++	"sc_expense_account": "Purchase - Jobwork - NE",
+ 	# ONE COIL PER CORE (user, 2 Dec 2026): "as per the core, coil job card also two required, because the metering coil
+ 	# wire and the protection wire are changed" - a CT of 2+ cores gets one coil SFG per core, CO<FG>-1, CO<FG>-2 ...
+ 	# ("COIL 1 (METERING) <FG name>"), each with its own BOM (its core, its secondary wire, its wrapping) and its own
+@@ -173,6 +180,8 @@ RETIRING = {}
+ # OUTDOOR ASSEMBLY (rev6.3, 2 Dec 2026 - the administrator's answers): Subcontracting BOMs this run moves to the new ASSY
+ # BOM - name -> the old BOM. A moved one no longer keeps the old ASSY BOM active (it names the new one).
+ SB_MOVED = {}
++# The Subcontracting BOM / service Item this run makes for an assembly that had none (user, 16 Dec 2026).
++SB_MADE = {}
+ # Items the rules book that are not there (or disabled). Any entry refuses the build before the
+ # first write (user review, 23 Nov 2026): a BOM short of a row would go out, and the old BOM would
+ # be retired anyway. The plan still shows them, so the user can see what to create.
+@@ -1875,6 +1884,59 @@ if assy_bom and frappe.db.exists("DocType", "Subcontracting BOM"):
+ 					sbr.name, assy_bom, frappe.utils.strip_html("%s" % (sb_err,))[:160]))
+ 		else:
+ 			LOG.append("Subcontracting BOM %s will be moved from %s to the new ASSY BOM (outdoor assembly)" % (sbr.name, sbr.finished_good_bom))
++# OUTDOOR ASSEMBLY SET-UP (user, 16 Dec 2026): an MVCT is FG + assembly + SERVICE Item + coil, and the Subcontracting BOM
++# names the assembly (with its BOM) and the service Item. SO-AGT-26-00314 (15 Dec) went all in-house because its seven new
++# AS- Items had none. So an assembly with no active Subcontracting BOM gets one here - and the service Item SC-<FG> when that
++# is not there yet. One that has one keeps it (moved to the new ASSY BOM above). A failure here never stops the build: the
++# BOMs are still made and the plan / log says what to make by hand.
++def sc_item_for(fg_code, fg_name):
++	"""The FG's service Item: SC-<FG code>, else one named "<FG name>-SC", else (build) made like the team's own."""
++	code = "SC-" + fg_code
++	if frappe.db.exists("Item", code):
++		return [code, 0]
++	hit = frappe.get_all("Item", filters={"item_name": (fg_name[:136] + "-SC"), "disabled": 0}, pluck="name")
++	if hit:
++		return [hit[0], 0]
++	if action != "build":
++		return ["(new) " + code, 1]
++	si = frappe.get_doc({"doctype": "Item", "item_code": code, "item_name": fg_name[:136] + "-SC", "description": fg_name + "-SC",
++						 "item_group": R["sc_item_group"], "stock_uom": "Nos", "gst_hsn_code": R["sc_hsn"],
++						 "is_stock_item": 0, "include_item_in_manufacturing": 1, "is_purchase_item": 1, "is_sales_item": 1,
++						 "taxes": [{"item_tax_template": R["sc_tax"]}],
++						 "item_defaults": [{"company": COMPANY, "expense_account": R["sc_expense_account"]}]})
++	# set_name: the Item Document Naming Rule "SC" would otherwise give it a series code (SC04117 on test, where that
++	# counter is behind and the insert failed as a duplicate); the team's own service Items are SC-<FG> (SC-FG07222)
++	si.insert(set_name=code)
++	LOG.append("Service Item created: %s (%s)" % (si.name, si.item_name))
++	return [si.name, 1]
++
++
++if int(flt(R.get("sc_make"))) and assy_bom and frappe.db.exists("DocType", "Subcontracting BOM") and not frappe.get_all(
++		"Subcontracting BOM", filters={"finished_good": assy_item, "is_active": 1}, pluck="name"):
++	try:
++		sc = sc_item_for(item.name, item.item_name)
++		SB_MADE["service_item"] = sc[0]
++		SB_MADE["service_item_new"] = sc[1]
++		if action == "build" and not ("%s" % (assy_bom,)).startswith("(") and not ("%s" % (assy_item,)).startswith("("):
++			# ERPNext refuses a Subcontracting BOM whose finished good is not a sub-contracted Item (rev6.3 review)
++			if not frappe.db.get_value("Item", assy_item, "is_sub_contracted_item"):
++				frappe.db.set_value("Item", assy_item, "is_sub_contracted_item", 1)
++				LOG.append("%s ticked Is Sub-Contracted Item" % (assy_item,))
++			sbn = frappe.get_doc({"doctype": "Subcontracting BOM", "is_active": 1, "finished_good": assy_item, "finished_good_qty": 1,
++								  "finished_good_uom": "Nos", "finished_good_bom": assy_bom, "service_item": sc[0],
++								  "service_item_qty": 1, "service_item_uom": "Nos", "conversion_factor": 1})
++			sbn.insert()
++			SB_MADE["name"] = sbn.name
++			LOG.append("Subcontracting BOM %s created: %s (%s) x 1 -> service %s x 1 (outdoor assembly)" % (sbn.name, assy_item, assy_bom, sc[0]))
++		else:
++			SB_MADE["name"] = "(new)"
++			LOG.append("Subcontracting BOM will be made: %s (ASSY BOM) -> service %s%s (outdoor assembly)" % (
++				assy_item, sc[0], " - the service Item is made too" if sc[1] else ""))
++	except Exception as sc_err:
++		SB_MADE["error"] = frappe.utils.strip_html("%s" % (sc_err,))[:200]
++		NOTES.append("CHECK: the outdoor set-up (service Item SC-%s + Subcontracting BOM for %s) was not made (%s) - make it by hand" % (
++			item.name, assy_item, SB_MADE["error"]))
++
+ fg_lines = p["fg"] + [{"item": assy_item, "qty": 1, "uom": "Nos", "why": "assembly", "bom_no": assy_bom}]
+ fg_bom = bom_for(item.name, fg_lines, 1, "FG")
+ 
+@@ -1911,4 +1973,4 @@ frappe.response["message"] = {"facts": p["facts"], "cores": core_plan, "coil": {
+ 							  "primary": {"item": primary_item, "bom": primary_bom, "lines": p["primary"]},
+ 							  "fg": {"item": item.name, "bom": fg_bom, "lines": fg_lines},
+ 							  "notes": NOTES, "log": LOG, "missing": MISSING, "decided": DECIDED,
+-							  "retire": RETIRE, "built": action == "build"}
++							  "retire": RETIRE, "subcontracting": SB_MADE, "built": action == "build"}

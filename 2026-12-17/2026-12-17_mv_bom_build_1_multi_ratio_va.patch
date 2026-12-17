@@ -1,0 +1,32 @@
+diff --git a/mv_bom_build.server_script.py b/mv_bom_build.server_script.py
+index 5b523a5..c3b9088 100644
+--- a/mv_bom_build.server_script.py
++++ b/mv_bom_build.server_script.py
+@@ -1400,9 +1400,24 @@ def item_fits(name, model, ratio, classes, burdens):
+ 		if x.strip():
+ 			ib.append(flt(x))
+ 	if burdens and ib:
+-		if len(ib) == 1:
+-			return not [b for b in burdens if b != ib[0]]
+-		return ib == burdens
++		# A multi-ratio Item ("50-100/5-5A 15-15VA") states its VA at the largest ratio, the workbook
++		# at the smallest tap (7.5VA): the design fits when its VA x (largest / smallest ratio) does
++		# (user, 17 Dec 2026, DN-AGT-2026-00936 / FG05044).
++		prim = []
++		for x in ("%s" % (t.get("ratio") or "",)).split("/")[0].split("-"):
++			if flt(x) > 0:
++				prim.append(flt(x))
++		tries = [burdens]
++		if len(prim) > 1 and min(prim) > 0:
++			tries.append([flt("%.4g" % (b * max(prim) / min(prim),)) for b in burdens])
++		for bs in tries:
++			if len(ib) == 1 and not [b for b in bs if b != ib[0]]:
++				return True
++			if len(ib) > 1 and ib == bs:
++				return True
++		# The VA is not a reason to refuse (user, 17 Dec 2026, CPR-AGT-2026-00456): the Item keeps the VA
++		# its name gives, the cores keep the VA the workbook gives. Model, ratio and classes still decide.
++		return True
+ 	return True
+ 
+ 
